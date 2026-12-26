@@ -1,0 +1,575 @@
+"""Main desktop window: unified single-worker ImageService, pure QWidget canvas, zero-lag photo switching."""
+
+from __future__ import annotations
+
+import copy
+import queue
+from collections import OrderedDict
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QIcon, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from framecraft import __app_name__, __app_name_en__, __version__
+from framecraft.core.font_manager import FontManager
+from framecraft.core.frame_math import compute_frame_margins
+from framecraft.core.image_service import ImageService
+from framecraft.core.renderer import PhotoRenderer
+from framecraft.models.config import AppConfig
+from framecraft.models.photo_item import PhotoItem
+from framecraft.models.presets import PresetManager, StylePreset
+from framecraft.paths import get_app_icon_path
+from framecraft.ui.panels.export_panel import BatchExportDialog, ExportPanel
+from framecraft.ui.panels.frame_panel import FramePanel
+from framecraft.ui.panels.preset_bar import StylePresetBar
+from framecraft.ui.panels.watermark_panel import WatermarkPanel
+from framecraft.ui.photo_list import PhotoListPanel
+from framecraft.ui.preview_canvas import PreviewCanvas
+from framecraft.ui.widgets.wheel_guard import install_wheel_guard
+
+PREVIEW_MAX_EDGE = 1200
+
+
+def _preview_target_size(photo: PhotoItem, max_edge: int = PREVIEW_MAX_EDGE) -> tuple[int, int]:
+    w = max(1, photo.width)
+    h = max(1, photo.height)
+    scale = min(1.0, float(max_edge) / float(max(w, h)))
+    return max(1, round(w * scale)), max(1, round(h * scale))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, font_manager: FontManager, config: AppConfig) -> None:
+        super().__init__()
+        self._fm = font_manager
+        self._cfg = config
+        self._preset_mgr = PresetManager()
+        self._renderer = PhotoRenderer(font_manager)
+        self._photos: list[PhotoItem] = []
+        self._current_index: int = -1
+        self._skip_close_confirm: bool = False
+        self._closing: bool = False
+
+        # Generous 24-photo main-thread QPixmap LRU cache
+        self._pixmap_cache: OrderedDict[str, QPixmap] = OrderedDict()
+        self._max_pixmap_cache = 24
+        self._prefetch_in_flight: set[str] = set()
+
+        # Single priority-ordered daemon worker (preview > import > thumbs > prefetch; 0 cross-thread Qt calls)
+        self._image_service = ImageService()
+        self._thumb_gen = 0
+        self._preview_req_id = 0
+        self._pending_reset_fit = False
+        self._pending_load_photo: PhotoItem | None = None
+
+        self._ensure_default_fonts()
+        self._initial_default_sig_font = self._fm.get_default_signature_font()
+
+        self.setWindowTitle(f"{__app_name__} · {__app_name_en__} v{__version__}")
+        icon_path = get_app_icon_path()
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
+        self.resize(1460, 890)
+        self.setMinimumSize(1100, 680)
+
+        # Ultra-responsive 8ms coalescer for 120-FPS slider dragging
+        self._overlay_timer = QTimer(self)
+        self._overlay_timer.setSingleShot(True)
+        self._overlay_timer.setInterval(8)
+        self._overlay_timer.timeout.connect(self._refresh_scene_overlay)
+
+        # 15ms switch coalescer drops intermediate uncached clicks during fast scrolling/tapping
+        self._switch_timer = QTimer(self)
+        self._switch_timer.setSingleShot(True)
+        self._switch_timer.setInterval(15)
+        self._switch_timer.timeout.connect(self._dispatch_pending_preview_load)
+
+        # Queue poller draining background results on main thread
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(16)
+        self._poll_timer.timeout.connect(self._drain_messages)
+        self._poll_timer.start()
+
+        self._build_toolbar()
+        self._build_body()
+        self._build_statusbar()
+        self._build_shortcuts()
+
+    def _ensure_default_fonts(self) -> None:
+        if not self._cfg.signature.font_family:
+            self._cfg.signature.font_family = self._fm.get_default_signature_font()
+        if not self._cfg.exif.font_family:
+            self._cfg.exif.font_family = self._fm.get_default_exif_font()
+        if not self._cfg.brand.font_family:
+            self._cfg.brand.font_family = self._fm.get_default_exif_font()
+
+    def _build_toolbar(self) -> None:
+        tb = QToolBar("主工具栏")
+        tb.setMovable(False)
+        self.addToolBar(tb)
+
+        btn_add_files = QPushButton("导入照片")
+        btn_add_files.clicked.connect(self._import_files)
+        btn_add_dir = QPushButton("导入文件夹")
+        btn_add_dir.clicked.connect(self._import_folder)
+
+        btn_fit = QPushButton("适应窗口")
+        btn_fit.clicked.connect(lambda: self._canvas.fit_to_window())
+        btn_100 = QPushButton("100%")
+        btn_100.clicked.connect(lambda: self._canvas.set_zoom_actual())
+        btn_zin = QPushButton("＋")
+        btn_zin.setFixedWidth(34)
+        btn_zin.clicked.connect(lambda: self._canvas.zoom_step(1.2))
+        btn_zout = QPushButton("－")
+        btn_zout.setFixedWidth(34)
+        btn_zout.clicked.connect(lambda: self._canvas.zoom_step(1.0 / 1.2))
+
+        btn_reset = QPushButton("恢复默认设置")
+        btn_reset.setObjectName("subtleButton")
+        btn_reset.clicked.connect(self._reset_defaults)
+
+        btn_export = QPushButton("开始批量导出")
+        btn_export.setObjectName("primaryButton")
+        btn_export.clicked.connect(self._start_batch_export)
+
+        tb.addWidget(btn_add_files)
+        tb.addWidget(btn_add_dir)
+        tb.addSeparator()
+        tb.addWidget(btn_fit)
+        tb.addWidget(btn_100)
+        tb.addWidget(btn_zout)
+        tb.addWidget(btn_zin)
+
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(spacer)
+
+        tb.addWidget(btn_reset)
+        tb.addWidget(btn_export)
+
+    def _build_body(self) -> None:
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+
+        self._photo_list = PhotoListPanel(image_service=self._image_service)
+        self._photo_list.setMinimumWidth(240)
+        self._photo_list.setMaximumWidth(320)
+        self._photo_list.photo_selected.connect(lambda row: self._select_photo(row, reset_fit=True))
+        self._photo_list.files_dropped.connect(self._add_paths)
+        self._photo_list.remove_requested.connect(self._remove_photo)
+        self._photo_list.clear_requested.connect(self._clear_photos)
+
+        self._canvas = PreviewCanvas()
+        self._canvas.files_dropped.connect(self._add_paths)
+        self._canvas.zoom_changed.connect(self._on_zoom_changed)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(392)
+        scroll.setMaximumWidth(480)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        panel_container = QWidget()
+        panel_lay = QVBoxLayout(panel_container)
+        panel_lay.setContentsMargins(10, 8, 10, 16)
+        panel_lay.setSpacing(10)
+
+        self._preset_bar = StylePresetBar(self._preset_mgr, self._cfg)
+        self._preset_bar.preset_applied.connect(self._apply_preset)
+        self._preset_bar.status_message.connect(self._show_status_toast)
+
+        self._frame_panel = FramePanel(self._cfg.frame)
+        self._frame_panel.config_changed.connect(self._on_config_changed)
+
+        self._watermark_panel = WatermarkPanel(self._cfg, self._fm)
+        self._watermark_panel.config_changed.connect(self._on_config_changed)
+
+        self._export_panel = ExportPanel(self._cfg.export)
+        self._export_panel.config_changed.connect(self._on_config_changed)
+        self._export_panel.export_clicked.connect(self._start_batch_export)
+
+        panel_lay.addWidget(self._preset_bar)
+        panel_lay.addWidget(self._frame_panel)
+        panel_lay.addWidget(self._watermark_panel)
+        panel_lay.addWidget(self._export_panel)
+        panel_lay.addStretch(1)
+
+        self._wheel_guard = install_wheel_guard(panel_container)
+        scroll.setWidget(panel_container)
+
+        splitter.addWidget(self._photo_list)
+        splitter.addWidget(self._canvas)
+        splitter.addWidget(scroll)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([258, 782, 420])
+
+        self.setCentralWidget(splitter)
+
+    def _build_statusbar(self) -> None:
+        sb = self.statusBar()
+        self._status_photo = QLabel("就绪 · 拖拽照片即可开始")
+        self._status_font = QLabel(f"签名字体：{self._cfg.signature.font_family}")
+        self._status_zoom = QLabel("100%")
+        sb.addWidget(self._status_photo, 1)
+        sb.addPermanentWidget(self._status_font)
+        sb.addPermanentWidget(QLabel("  |  "))
+        sb.addPermanentWidget(self._status_zoom)
+
+    def _show_status_toast(self, text: str) -> None:
+        self.statusBar().showMessage(text, 3000)
+
+    def _build_shortcuts(self) -> None:
+        QShortcut(QKeySequence(Qt.Key.Key_Up), self, activated=lambda: self._step_photo(-1))
+        QShortcut(QKeySequence(Qt.Key.Key_Down), self, activated=lambda: self._step_photo(1))
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=lambda: self._step_photo(-1))
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=lambda: self._step_photo(1))
+
+    def _step_photo(self, delta: int) -> None:
+        if not self._photos:
+            return
+        new_idx = max(0, min(len(self._photos) - 1, self._current_index + delta))
+        if new_idx != self._current_index:
+            self._photo_list.set_current_row(new_idx)
+
+    def _import_files(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "选择照片",
+            "",
+            "图片文件 (*.jpg *.jpeg *.png *.tif *.tiff)",
+        )
+        if files:
+            self._add_paths([Path(f) for f in files])
+
+    def _import_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "选择包含照片的文件夹")
+        if folder:
+            self._add_paths([Path(folder)])
+
+    def _add_paths(self, raw_paths: list[Path]) -> None:
+        if not raw_paths or self._closing:
+            return
+        existing = {str(p.path.absolute()).lower() for p in self._photos}
+        self._status_photo.setText("正在扫描并读取照片信息...")
+        self._image_service.request_import(raw_paths, existing)
+
+    def _drain_messages(self) -> None:
+        """Process fast-lane previews first, then a bounded slice of background results per 16ms tick."""
+        # 1. Fast lane: active preview ALWAYS drains immediately without waiting behind thumbs/prefetch
+        latest_preview: tuple[int, str, int, int, bytes | None] | None = None
+        while True:
+            try:
+                latest_preview = self._image_service.preview_results.get_nowait()
+            except queue.Empty:
+                break
+        if latest_preview is not None:
+            req_id, path_str, w, h, raw_bytes = latest_preview
+            if raw_bytes is None:
+                if req_id == self._preview_req_id:
+                    self._canvas.set_loading_hint("")
+                    self._status_photo.setText(f"预览加载失败：{Path(path_str).name}")
+            else:
+                qimg = QImage(raw_bytes, w, h, w * 3, QImage.Format.Format_RGB888)
+                pm = QPixmap.fromImage(qimg)
+                self._put_cached_pixmap(path_str, pm)
+                if req_id == self._preview_req_id and 0 <= self._current_index < len(self._photos):
+                    cur_photo = self._photos[self._current_index]
+                    if str(cur_photo.path) == path_str:
+                        self._canvas.set_loading_hint("")
+                        self._canvas.set_base_photo_pixmap(pm)
+                        self._refresh_scene_overlay(reset_fit=self._pending_reset_fit)
+                        self._schedule_adjacent_prefetch(self._current_index)
+
+        # 2. Normal lane: imports, thumbs, prefetch (strictly bounded per tick)
+        prefetch_handled = 0
+        thumb_handled = 0
+        for _ in range(8):
+            try:
+                kind, payload = self._image_service.results.get_nowait()
+            except queue.Empty:
+                break
+
+            if kind == "import_batch":
+                items, done, total = payload
+                was_empty = len(self._photos) == 0
+                self._photos.extend(items)
+                self._photo_list.append_photos(items, select_first_if_empty=True)
+                self._status_photo.setText(f"正在导入照片 ({done}/{total})...")
+                if was_empty and self._photos:
+                    self._select_photo(0, reset_fit=True)
+
+            elif kind == "import_done":
+                added, failed = payload
+                if added == 0 and not failed:
+                    self._status_photo.setText("未发现新的可导入照片")
+                elif 0 <= self._current_index < len(self._photos):
+                    self._update_status_for_photo(self._photos[self._current_index])
+                    self._schedule_adjacent_prefetch(self._current_index)
+                if failed:
+                    QMessageBox.warning(
+                        self,
+                        "部分图片无法读取",
+                        "以下文件读取失败，已跳过：\n" + "\n".join(failed[:8]),
+                    )
+
+            elif kind == "thumb":
+                gen, path_str, w, h, raw_bytes = payload
+                if gen != self._thumb_gen or raw_bytes is None:
+                    continue
+                qimg = QImage(raw_bytes, w, h, w * 3, QImage.Format.Format_RGB888)
+                pm = QPixmap.fromImage(qimg)
+                self._photo_list.set_thumbnail(path_str, pm)
+                thumb_handled += 1
+                if thumb_handled >= 2:
+                    break
+
+            elif kind == "prefetch":
+                path_str, w, h, raw_bytes = payload
+                self._prefetch_in_flight.discard(path_str)
+                if raw_bytes is not None and path_str not in self._pixmap_cache:
+                    qimg = QImage(raw_bytes, w, h, w * 3, QImage.Format.Format_RGB888)
+                    pm = QPixmap.fromImage(qimg)
+                    self._put_cached_pixmap(path_str, pm)
+                    if 0 <= self._current_index < len(self._photos):
+                        if str(self._photos[self._current_index].path) == path_str:
+                            self._canvas.set_loading_hint("")
+                            self._canvas.set_base_photo_pixmap(pm)
+                            self._refresh_scene_overlay(reset_fit=self._pending_reset_fit)
+                prefetch_handled += 1
+                if prefetch_handled >= 1:
+                    break
+
+    def _put_cached_pixmap(self, key: str, pm: QPixmap) -> None:
+        self._pixmap_cache[key] = pm
+        self._pixmap_cache.move_to_end(key)
+        while len(self._pixmap_cache) > self._max_pixmap_cache:
+            self._pixmap_cache.popitem(last=False)
+
+    def _schedule_adjacent_prefetch(self, center_idx: int) -> None:
+        """Warm immediate neighbors into QPixmap cache at lowest priority (never blocks clicks)."""
+        if self._closing or not self._photos:
+            return
+        for n_idx in (center_idx + 1, center_idx - 1):
+            if not (0 <= n_idx < len(self._photos)):
+                continue
+            target = self._photos[n_idx].path
+            key = str(target)
+            if key in self._pixmap_cache or key in self._prefetch_in_flight:
+                continue
+            self._prefetch_in_flight.add(key)
+            self._image_service.request_prefetch(target, PREVIEW_MAX_EDGE)
+
+    def _remove_photo(self, row: int) -> None:
+        if not (0 <= row < len(self._photos)):
+            return
+        removed = self._photos.pop(row)
+        self._pixmap_cache.pop(str(removed.path), None)
+        if not self._photos:
+            self._current_index = -1
+            self._thumb_gen = self._image_service.reset_thumb_generation()
+            self._photo_list.set_photos([], 0)
+            self._canvas.clear_preview()
+            self._frame_panel.update_photo_readout(None)
+            self._watermark_panel.set_current_photo(None)
+            self._export_panel.update_filename_preview(None)
+            self._status_photo.setText("就绪 · 拖拽照片即可开始")
+            return
+        next_row = min(row, len(self._photos) - 1)
+        self._photo_list.remove_row(row, next_select=next_row)
+        self._select_photo(next_row, reset_fit=True)
+
+    def _clear_photos(self) -> None:
+        self._photos.clear()
+        self._current_index = -1
+        self._pixmap_cache.clear()
+        self._prefetch_in_flight.clear()
+        self._renderer.clear_cache()
+        self._thumb_gen = self._image_service.reset_thumb_generation()
+        self._photo_list.set_photos([], 0)
+        self._canvas.clear_preview()
+        self._frame_panel.update_photo_readout(None)
+        self._watermark_panel.set_current_photo(None)
+        self._export_panel.update_filename_preview(None)
+        self._status_photo.setText("就绪 · 拖拽照片即可开始")
+
+    def _select_photo(self, row: int, reset_fit: bool = False) -> None:
+        if not (0 <= row < len(self._photos)):
+            return
+        self._current_index = row
+        photo = self._photos[row]
+        self._frame_panel.update_photo_readout(photo)
+        self._watermark_panel.set_current_photo(photo)
+        self._export_panel.update_filename_preview(photo)
+        self._request_photo_preview(photo, reset_fit=reset_fit)
+
+    def _request_photo_preview(self, photo: PhotoItem, reset_fit: bool = False) -> None:
+        key = str(photo.path)
+        cached_pm = self._pixmap_cache.get(key)
+        if cached_pm is not None:
+            self._switch_timer.stop()
+            self._pending_load_photo = None
+            self._pixmap_cache.move_to_end(key)
+            self._canvas.set_loading_hint("")
+            self._canvas.set_base_photo_pixmap(cached_pm)
+            self._refresh_scene_overlay(reset_fit=reset_fit)
+            self._schedule_adjacent_prefetch(self._current_index)
+            return
+
+        # Instant visual feedback: show cached filmstrip thumbnail in exact frame layout while hi-res decodes!
+        thumb_pm = self._photo_list.get_cached_thumb(key)
+        if thumb_pm is not None and not thumb_pm.isNull():
+            pw, ph = _preview_target_size(photo, PREVIEW_MAX_EDGE)
+            layout = compute_frame_margins(pw, ph, self._cfg.frame)
+            stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._cfg)
+            self._canvas.set_base_photo_pixmap(thumb_pm)
+            self._canvas.set_loading_hint("高清加载中...")
+            self._canvas.update_scene_layers(layout, self._cfg.frame.color, stamps, reset_fit=reset_fit)
+        else:
+            self._canvas.set_loading_hint(f"加载中：{photo.display_name}")
+
+        # Coalesce rapid uncached switches (15ms) before submitting PRIO_PREVIEW=0 task
+        self._pending_load_photo = photo
+        self._pending_reset_fit = reset_fit
+        self._status_photo.setText(f"正在加载预览：{photo.display_name}...")
+        self._switch_timer.start()
+
+    def _dispatch_pending_preview_load(self) -> None:
+        photo = self._pending_load_photo
+        self._pending_load_photo = None
+        if photo is None or self._closing:
+            return
+        key = str(photo.path)
+        cached_pm = self._pixmap_cache.get(key)
+        if cached_pm is not None:
+            self._canvas.set_loading_hint("")
+            self._canvas.set_base_photo_pixmap(cached_pm)
+            self._refresh_scene_overlay(reset_fit=self._pending_reset_fit)
+            self._schedule_adjacent_prefetch(self._current_index)
+            return
+
+        self._preview_req_id = self._image_service.request_preview(photo.path, PREVIEW_MAX_EDGE)
+
+    def _refresh_scene_overlay(self, reset_fit: bool = False) -> None:
+        if not (0 <= self._current_index < len(self._photos)):
+            return
+        photo = self._photos[self._current_index]
+        key = str(photo.path)
+        pm = self._pixmap_cache.get(key)
+        if pm is not None and not pm.isNull():
+            pw, ph = pm.width(), pm.height()
+        else:
+            thumb_pm = self._photo_list.get_cached_thumb(key)
+            if thumb_pm is None or thumb_pm.isNull():
+                return
+            pw, ph = _preview_target_size(photo, PREVIEW_MAX_EDGE)
+        try:
+            layout = compute_frame_margins(pw, ph, self._cfg.frame)
+            stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._cfg)
+            self._canvas.update_scene_layers(
+                layout,
+                self._cfg.frame.color,
+                stamps,
+                reset_fit=reset_fit,
+            )
+            self._update_status_for_photo(photo)
+        except Exception as exc:
+            self._status_photo.setText(f"预览更新失败：{exc}")
+
+    def _apply_preset(self, preset: StylePreset) -> None:
+        preset.apply_to(self._cfg)
+        self._ensure_default_fonts()
+        self._frame_panel.sync_from_config(self._cfg.frame)
+        self._watermark_panel.sync_from_config(self._cfg)
+        self._status_font.setText(f"签名字体：{self._cfg.signature.font_family}")
+        self._refresh_scene_overlay(reset_fit=False)
+
+    def _on_config_changed(self) -> None:
+        self._status_font.setText(f"签名字体：{self._cfg.signature.font_family}")
+        if not self._overlay_timer.isActive():
+            self._overlay_timer.start()
+
+    def _update_status_for_photo(self, photo: PhotoItem) -> None:
+        real_layout = compute_frame_margins(photo.width, photo.height, self._cfg.frame)
+        exif_desc = photo.exif.brand_display or "无品牌EXIF"
+        self._status_photo.setText(
+            f"{photo.display_name}  |  原图 {photo.width}×{photo.height} ({photo.aspect_label}) "
+            f"→ 导出 {real_layout.canvas_w}×{real_layout.canvas_h}  |  ICC: {photo.icc_name}  |  {exif_desc}"
+        )
+
+    def _on_zoom_changed(self, zoom: float) -> None:
+        self._status_zoom.setText(f"{int(round(zoom * 100))}%")
+
+    def _reset_defaults(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("恢复默认设置")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("确定将画框、水印和导出参数恢复为出厂默认值吗？")
+        btn_yes = box.addButton("确定恢复", QMessageBox.ButtonRole.AcceptRole)
+        btn_no = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_no)
+        box.exec()
+        if box.clickedButton() != btn_yes:
+            return
+
+        self._cfg.reset_defaults()
+        self._ensure_default_fonts()
+        self._frame_panel.sync_from_config(self._cfg.frame)
+        self._watermark_panel.sync_from_config(self._cfg)
+        self._export_panel.sync_from_config(self._cfg.export)
+        self._preset_bar.refresh("默认画廊 · 顶图标底签名")
+        self._status_font.setText(f"签名字体：{self._cfg.signature.font_family}")
+        self._refresh_scene_overlay(reset_fit=False)
+
+    def _start_batch_export(self) -> None:
+        if not self._photos:
+            QMessageBox.information(self, "提示", "请先导入至少一张照片再进行批量导出。")
+            return
+        cfg_snapshot = copy.deepcopy(self._cfg)
+        photos_snapshot = list(self._photos)
+        dlg = BatchExportDialog(photos_snapshot, cfg_snapshot, self._renderer, parent=self)
+        dlg.exec()
+
+    def _confirm_exit(self) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle("确认退出")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("确定要关闭影框印记吗？")
+        btn_exit = box.addButton("确定退出", QMessageBox.ButtonRole.AcceptRole)
+        btn_cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_cancel)
+        box.exec()
+        return box.clickedButton() == btn_exit
+
+    def closeEvent(self, event) -> None:
+        if not self._skip_close_confirm and not self._confirm_exit():
+            event.ignore()
+            return
+
+        self._closing = True
+        self._overlay_timer.stop()
+        self._switch_timer.stop()
+        self._poll_timer.stop()
+        self._image_service.shutdown()
+        self._photo_list.shutdown()
+        try:
+            saved = copy.deepcopy(self._cfg)
+            if saved.signature.font_family == self._initial_default_sig_font:
+                saved.signature.font_family = ""
+            saved.save()
+        except Exception:
+            pass
+        event.accept()

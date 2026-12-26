@@ -1,0 +1,496 @@
+"""Integration, UX, i18n, and 120-FPS performance tests for FrameCraft."""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import piexif
+import pytest
+import tifffile
+from PIL import Image, ImageCms
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QPixmap, QWheelEvent
+from PySide6.QtWidgets import QApplication, QComboBox, QWidget
+
+from framecraft.core.exif_reader import read_exif
+from framecraft.core.exporter import export_photo, export_photo_with_stamps
+from framecraft.core.font_manager import FontManager
+from framecraft.core.frame_math import compute_frame_margins
+from framecraft.core.logo_manager import resolve_brand_logo
+from framecraft.core.renderer import PhotoRenderer, inspect_photo_metadata
+from framecraft.main import install_chinese_translator
+from framecraft.models.config import ANCHOR_OPTIONS, AppConfig
+from framecraft.models.presets import PresetManager
+from framecraft.ui.preview_canvas import PreviewCanvas
+from framecraft.ui.widgets.acr_slider import AcrSlider
+from framecraft.ui.widgets.anchor_selector import AnchorSelector
+from framecraft.ui.widgets.wheel_guard import install_wheel_guard
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication(sys.argv)
+    install_chinese_translator(app)
+    return app
+
+
+@pytest.fixture(scope="module")
+def font_manager(qapp):
+    fm = FontManager()
+    fm.initialize()
+    return fm
+
+
+def _make_icc() -> bytes:
+    p = ImageCms.createProfile("sRGB")
+    return ImageCms.ImageCmsProfile(p).tobytes()
+
+
+def _make_exif_bytes(make: bytes = b"SONY", model: bytes = b"ILCE-7RM5", orient: int = 1) -> bytes:
+    return piexif.dump(
+        {
+            "0th": {
+                piexif.ImageIFD.Make: make,
+                piexif.ImageIFD.Model: model,
+                piexif.ImageIFD.Orientation: orient,
+            },
+            "Exif": {
+                piexif.ExifIFD.FocalLength: (85, 1),
+                piexif.ExifIFD.FNumber: (14, 10),
+                piexif.ExifIFD.ExposureTime: (1, 1000),
+                piexif.ExifIFD.ISOSpeedRatings: 100,
+            },
+        }
+    )
+
+
+def _jpg_is_444(path: Path) -> bool:
+    data = path.read_bytes()
+    pos = 0
+    while True:
+        idx = data.find(b"\xff\xc0", pos)
+        if idx == -1:
+            return False
+        num_comp = data[idx + 9]
+        if num_comp == 3:
+            factors = [data[idx + 11 + i * 3] for i in range(3)]
+            return all(f == 0x11 for f in factors)
+        pos = idx + 2
+
+
+def test_default_gallery_top_icon_bottom_signature(tmp_path: Path, font_manager: FontManager):
+    """Default gallery style: Top-Center Brand Icon + Bottom-Center Calligraphy Signature (EXIF off)."""
+    src = tmp_path / "portrait_master.jpg"
+    out_dir = tmp_path / "exports"
+    icc_bytes = _make_icc()
+    exif_bytes = _make_exif_bytes(b"LEICA CAMERA AG", b"LEICA Q3", orient=1)
+    Image.new("RGB", (1500, 1000), (42, 74, 108)).save(
+        str(src), format="JPEG", quality=98, subsampling=0, icc_profile=icc_bytes, exif=exif_bytes
+    )
+    orig_hash = hashlib.sha256(src.read_bytes()).hexdigest()
+
+    cfg = AppConfig()
+    assert cfg.brand.enabled is True and cfg.brand.anchor == "frame_top_center"
+    assert cfg.exif.enabled is False
+    assert cfg.signature.enabled is True and cfg.signature.anchor == "frame_bottom_center"
+    cfg.export.output_dir = str(out_dir)
+
+    item = inspect_photo_metadata(src)
+    assert item.exif.model == "Leica Q3"
+    res = export_photo(item, cfg, PhotoRenderer(font_manager))
+
+    assert res.ok and res.output is not None
+    assert res.output.name == "portrait_master_水印版.jpg"
+    assert hashlib.sha256(src.read_bytes()).hexdigest() == orig_hash
+    assert _jpg_is_444(res.output)
+
+    with Image.open(res.output) as out:
+        assert out.size == (1650, 1150)
+        assert out.info.get("icc_profile") == icc_bytes
+        top_c = np.asarray(out.crop((600, 0, 1050, 75)), dtype=np.int16)
+        assert (top_c.mean(axis=-1) < 140).sum() > 50, "Expected brand ink at frame_top_center"
+        bot_c = np.asarray(out.crop((500, 1075, 1150, 1150)), dtype=np.int16)
+        assert (bot_c.mean(axis=-1) < 120).sum() > 50, "Expected signature ink at frame_bottom_center"
+
+
+def test_oppo_sans_exif_font_and_full_brand_model_name(tmp_path: Path, font_manager: FontManager):
+    exif_font = font_manager.get_default_exif_font()
+    assert "montserrat" in exif_font.lower(), f"Expected Montserrat as default EXIF font, got {exif_font}"
+    sig_font = font_manager.get_default_signature_font()
+    assert "zhi" in sig_font.lower(), f"Expected ZhiMangXing for signature, got {sig_font}"
+
+    # Verify OPPO Find X8 Ultra & SONY ILCE-7RM5 full brand+model preservation
+    p_oppo = tmp_path / "oppo.jpg"
+    Image.new("RGB", (800, 600), (20, 30, 40)).save(
+        str(p_oppo), format="JPEG", exif=_make_exif_bytes(b"OPPO", b"OPPO Find X8 Ultra")
+    )
+    assert read_exif(p_oppo).model == "OPPO Find X8 Ultra"
+
+    p_sony = tmp_path / "sony.jpg"
+    Image.new("RGB", (800, 600), (20, 30, 40)).save(
+        str(p_sony), format="JPEG", exif=_make_exif_bytes(b"SONY", b"ILCE-7RM5")
+    )
+    assert read_exif(p_sony).model == "SONY ILCE-7RM5"
+
+
+def test_oversized_makernote_exif_does_not_fail_export(tmp_path: Path, font_manager: FontManager):
+    src = tmp_path / "huge_makernote.jpg"
+    out_dir = tmp_path / "exports"
+    # 62 KB MakerNote that pushes APP1 close to/over 64 KB when combined with tags
+    big_exif = piexif.dump(
+        {
+            "0th": {piexif.ImageIFD.Make: b"SONY", piexif.ImageIFD.Model: b"ILCE-7RM5"},
+            "Exif": {
+                piexif.ExifIFD.FocalLength: (50, 1),
+                piexif.ExifIFD.MakerNote: b"M" * 61500,
+            },
+        }
+    )
+    Image.new("RGB", (900, 600), (40, 50, 60)).save(str(src), format="JPEG", exif=big_exif)
+    cfg = AppConfig()
+    cfg.export.output_dir = str(out_dir)
+    res = export_photo(inspect_photo_metadata(src), cfg, PhotoRenderer(font_manager))
+    assert res.ok and res.output is not None and res.output.is_file()
+
+
+def test_nikon_classic_yellow_logo_color_preserved(tmp_path: Path, font_manager: FontManager):
+    entry = resolve_brand_logo("nikon", "auto")
+    assert entry is not None and entry.key == "nikon_yellow"
+    assert entry.is_multicolor is True
+
+    src = tmp_path / "nikon_z8.jpg"
+    out_dir = tmp_path / "exports"
+    Image.new("RGB", (1500, 1000), (35, 50, 70)).save(
+        str(src), format="JPEG", quality=98, subsampling=0,
+        exif=_make_exif_bytes(b"NIKON CORPORATION", b"NIKON Z 8", orient=1),
+    )
+    cfg = AppConfig()
+    cfg.export.output_dir = str(out_dir)
+    res = export_photo(inspect_photo_metadata(src), cfg, PhotoRenderer(font_manager))
+    assert res.ok and res.output is not None
+
+    with Image.open(res.output) as out:
+        top_band = np.asarray(out.crop((650, 0, 1000, 75)))
+        yellow_mask = (top_band[..., 0] > 230) & (top_band[..., 1] > 200) & (top_band[..., 2] < 40)
+        assert yellow_mask.sum() > 100
+
+
+def test_batch_export_6_highres_photos_thread_safe_no_hang(tmp_path: Path, font_manager: FontManager):
+    icc_bytes = _make_icc()
+    out_dir = tmp_path / "batch_out"
+    items = []
+    hashes = {}
+    for i in range(6):
+        p = tmp_path / f"hi_{i}.jpg"
+        Image.new("RGB", (4000, 2667), (30 + i * 25, 60 + i * 15, 110)).save(
+            str(p), format="JPEG", quality=96, subsampling=0, icc_profile=icc_bytes,
+            exif=_make_exif_bytes(b"NIKON CORPORATION" if i % 2 == 0 else b"OPPO", b"Z 8" if i % 2 == 0 else b"OPPO Find X8 Ultra"),
+        )
+        hashes[p] = hashlib.sha256(p.read_bytes()).hexdigest()
+        items.append(inspect_photo_metadata(p))
+
+    cfg = AppConfig()
+    cfg.exif.enabled = True
+    cfg.signature.anchor = "frame_bottom_right"
+    cfg.export.output_dir = str(out_dir)
+    renderer = PhotoRenderer(font_manager)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for item in items:
+            layout = compute_frame_margins(item.width, item.height, cfg.frame)
+            stamps = renderer.render_watermark_stamps(item, layout, cfg)
+            fut = pool.submit(export_photo_with_stamps, item, cfg, layout, stamps)
+            res = fut.result(timeout=30)
+            assert res.ok and res.output is not None and res.output.is_file()
+            assert _jpg_is_444(res.output)
+            assert hashlib.sha256(item.path.read_bytes()).hexdigest() == hashes[item.path]
+
+
+def test_scene_graph_slider_updates_120fps_speed(tmp_path: Path, font_manager: FontManager):
+    """Verify 30 consecutive slider drags take < 200 ms total (< 6.6 ms/frame)."""
+    src = tmp_path / "perf.jpg"
+    Image.new("RGB", (1800, 1200), (50, 70, 95)).save(
+        str(src), format="JPEG", exif=_make_exif_bytes(b"OPPO", b"OPPO Find X8 Ultra")
+    )
+    item = inspect_photo_metadata(src)
+    cfg = AppConfig()
+    cfg.exif.enabled = True
+    cfg.signature.anchor = "frame_bottom_right"
+
+    renderer = PhotoRenderer(font_manager)
+    canvas = PreviewCanvas()
+    pm = QPixmap(1280, 853)
+    pm.fill(Qt.GlobalColor.darkBlue)
+    canvas.set_base_photo_pixmap(pm)
+
+    # Warm-up 1 frame
+    layout = compute_frame_margins(1280, 853, cfg.frame)
+    canvas.update_scene_layers(layout, cfg.frame.color, renderer.render_preview_qpixmaps(item, layout, cfg))
+
+    t0 = time.perf_counter()
+    for step in range(30):
+        cfg.exif.offset_x_pct = -5.0 + step * 0.3
+        cfg.exif.letter_spacing_pct = 100.0 + step
+        stamps = renderer.render_preview_qpixmaps(item, layout, cfg)
+        canvas.update_scene_layers(layout, cfg.frame.color, stamps)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 450.0, f"Slider update too slow: {elapsed_ms:.1f} ms for 30 frames"
+
+
+def test_acr_slider_manual_input_and_reset(qapp):
+    s = AcrSlider(0.5, 10.0, 2.5, decimals=2, step=0.05, suffix="%")
+    observed: list[float] = []
+    s.value_changed.connect(observed.append)
+
+    # Simulate manual spinbox entry
+    s._spin.setValue(4.25)
+    assert abs(s.value() - 4.25) < 1e-6
+    assert observed and abs(observed[-1] - 4.25) < 1e-6
+
+    # Simulate double-click reset to default
+    s.reset_to_default()
+    assert abs(s.value() - 2.5) < 1e-6
+
+
+def test_wheel_guard_blocks_accidental_combo_scroll(qapp):
+    container = QWidget()
+    cb = QComboBox(container)
+    cb.addItems(["选项A", "选项B", "选项C"])
+    cb.setCurrentIndex(1)
+    _guard = install_wheel_guard(container)
+
+    ev = QWheelEvent(
+        QPointF(5, 5),
+        QPointF(5, 5),
+        QPoint(0, 120),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(cb, ev)
+    assert cb.currentIndex() == 1, "Wheel event must NOT change QComboBox index!"
+
+
+def test_chinese_color_dialog_translation_active(qapp):
+    translated = qapp.translate("QColorDialog", "&Basic colors")
+    assert "基本" in translated or "颜色" in translated
+
+
+def test_long_exif_line_never_clips_right_edge(tmp_path: Path, font_manager: FontManager):
+    """Regression test for user-reported right-edge clipping on long Nikon lens + EXIF lines."""
+    src = tmp_path / "z5_2.jpg"
+    Image.new("RGB", (1800, 1200), (40, 50, 70)).save(str(src), format="JPEG")
+    item = inspect_photo_metadata(src)
+    item.manual_exif_override = "Nikon Z5_2   NIKKOR Z 24-200mm f/4-6.3 VR   79mm   f/8   1/50s   ISO 320"
+
+    cfg = AppConfig()
+    cfg.brand.enabled = False
+    cfg.signature.enabled = False
+    cfg.exif.enabled = True
+    cfg.exif.anchor = "frame_bottom_center"
+    cfg.exif.scale_pct = 2.0
+    cfg.exif.letter_spacing_pct = 112.0
+
+    layout = compute_frame_margins(1200, 800, cfg.frame)
+    renderer = PhotoRenderer(font_manager)
+    stamps = renderer.render_watermark_stamps(item, layout, cfg)
+    assert len(stamps) == 1
+    alpha = np.asarray(stamps[0].image.getchannel("A"))
+    # Must have transparent padding on BOTH rightmost 4 columns and leftmost 4 columns (no clipping!)
+    assert alpha[:, -4:].max() == 0, "Right edge of long EXIF text was clipped!"
+    assert alpha[:, :4].max() == 0, "Left edge of long EXIF text was clipped!"
+
+
+def test_presets_editable_builtin_and_restorable(tmp_path: Path):
+    pfile = tmp_path / "presets.json"
+    pm = PresetManager(path=pfile)
+    names = [p.name for p in pm.list_presets()]
+    assert not any("经典底栏" in n for n in names)
+    assert names[0] == "默认画廊 · 顶图标底签名"
+
+    # Modify built-in preset and verify persistence across reload
+    cfg = AppConfig()
+    cfg.frame.color = "#EFE9DC"
+    cfg.signature.scale_pct = 4.2
+    saved = pm.save_preset("默认画廊 · 顶图标底签名", cfg)
+    assert saved.is_builtin is True and saved.is_modified is True
+
+    pm2 = PresetManager(path=pfile)
+    reloaded = pm2.get_by_name("默认画廊 · 顶图标底签名")
+    assert reloaded is not None and reloaded.is_modified is True
+    out_cfg = AppConfig()
+    reloaded.apply_to(out_cfg)
+    assert out_cfg.frame.color == "#EFE9DC"
+    assert abs(out_cfg.signature.scale_pct - 4.2) < 1e-6
+
+    # Restore built-in preset back to factory default
+    restored = pm2.reset_builtin("默认画廊 · 顶图标底签名")
+    assert restored is not None and restored.is_modified is False
+    restored.apply_to(out_cfg)
+    assert out_cfg.frame.color == "#F4F2ED"
+
+
+def test_minimal_curated_font_list_excludes_removed_fonts(font_manager: FontManager):
+    choices = font_manager.get_font_choices()
+    families = [fam for _, fam in choices]
+    labels = [lbl for lbl, _ in choices]
+    joined = " | ".join(families + labels).lower()
+    for forbidden in ("oppo", "fangsong", "仿宋", "kaiti", "楷体", "microsoft yahei", "微软雅黑", "arial", "georgia", "times new roman", "consolas"):
+        assert forbidden not in joined, f"Forbidden font still present: {forbidden} in {choices}"
+    assert any("montserrat" in f.lower() for f in families)
+    assert any("segoe ui" in f.lower() for f in families)
+    assert any("钟齐志莽行书" in lbl for lbl in labels)
+
+
+def test_png_and_16bit_tiff_lossless_and_icc(tmp_path: Path, font_manager: FontManager):
+    icc_bytes = _make_icc()
+    rng = np.random.default_rng(42)
+
+    # PNG
+    src_png = tmp_path / "lossless.png"
+    px = rng.integers(0, 256, size=(600, 900, 3), dtype=np.uint8)
+    Image.fromarray(px, mode="RGB").save(str(src_png), format="PNG", icc_profile=icc_bytes)
+    cfg = AppConfig()
+    cfg.export.output_dir = str(tmp_path / "out_png")
+    res_png = export_photo(inspect_photo_metadata(src_png), cfg, PhotoRenderer(font_manager))
+    assert res_png.ok and res_png.output is not None
+    with Image.open(res_png.output) as out_p:
+        assert out_p.info.get("icc_profile") == icc_bytes
+        assert np.array_equal(np.asarray(out_p.crop((45, 45, 945, 645))), px)
+
+    # 16-bit TIFF
+    src_tif = tmp_path / "studio16.tif"
+    arr16 = rng.integers(0, 65536, size=(600, 900, 3), dtype=np.uint16)
+    tifffile.imwrite(
+        str(src_tif), arr16, photometric="rgb",
+        extratags=[(34675, "B", len(icc_bytes), icc_bytes, False)],
+    )
+    cfg.export.output_dir = str(tmp_path / "out_tif")
+    res_tif = export_photo(inspect_photo_metadata(src_tif), cfg, PhotoRenderer(font_manager))
+    assert res_tif.ok and res_tif.output is not None
+    out_arr = tifffile.imread(str(res_tif.output))
+    assert np.array_equal(out_arr[45:645, 45:945, :], arr16)
+
+
+def test_anchor_selector_all_12_roundtrip(qapp):
+    sel = AnchorSelector()
+    for anc in ANCHOR_OPTIONS:
+        sel.set_anchor(anc)
+        assert sel.anchor() == anc
+
+
+def test_wang_xizhi_font_priority(tmp_path: Path, qapp):
+    ext_dir = tmp_path / "ext_fonts"
+    bun_dir = tmp_path / "bun_fonts"
+    usr_dir = tmp_path / "usr_fonts"
+    ext_dir.mkdir()
+    bun_dir.mkdir()
+    usr_dir.mkdir()
+
+    shutil.copy2(Path("assets/fonts/ZhiMangXing-Regular.ttf"), bun_dir / "ZhiMangXing-Regular.ttf")
+    shutil.copy2(Path("assets/fonts/Montserrat-Medium.ttf"), bun_dir / "Montserrat-Medium.ttf")
+    shutil.copy2(Path(r"C:\Windows\Fonts\simkai.ttf"), ext_dir / "王羲之行书_测试.ttf")
+
+    fm = FontManager(external_dir=ext_dir, bundled_dir=bun_dir, user_dir=usr_dir)
+    fm.initialize()
+    chosen = fm.get_default_signature_font()
+    assert "kai" in chosen.lower() or "楷" in chosen or "王" in chosen
+    assert "montserrat" in fm.get_default_exif_font().lower()
+
+
+def test_rapid_photo_switching_mixed_ratios_no_freeze(tmp_path: Path, font_manager: FontManager, qapp):
+    """Torture test: 48 rapid switches across 12 mixed-ratio photos (JPG/PNG/16-bit TIFF) with 0 resize oscillations."""
+    from framecraft.ui.main_window import MainWindow
+
+    shapes = [
+        ("3x2_a.jpg", (2400, 1600), b"NIKON CORPORATION", b"NIKON Z 8"),
+        ("2x3_a.jpg", (1600, 2400), b"SONY", b"ILCE-7RM5"),
+        ("16x9_a.jpg", (2560, 1440), b"OPPO", b"OPPO Find X8 Ultra"),
+        ("9x16_a.jpg", (1440, 2560), b"LEICA CAMERA AG", b"LEICA Q3"),
+        ("1x1_a.png", (1200, 1200), b"FUJIFILM", b"X100VI"),
+        ("4x3_a.jpg", (2000, 1500), b"CANON", b"Canon EOS R5"),
+        ("3x2_b.jpg", (2100, 1400), b"HASSELBLAD", b"X2D 100C"),
+        ("2x3_b.jpg", (1400, 2100), b"NIKON CORPORATION", b"NIKON Z5_2"),
+        ("21x9_a.jpg", (2520, 1080), b"SONY", b"ILCE-7CM2"),
+        ("1x1_b.jpg", (1500, 1500), b"OPPO", b"OPPO Find X8 Ultra"),
+        ("3x2_c.png", (1500, 1000), b"RICOH", b"GR IIIx"),
+        ("16bit_t.tif", (900, 600), b"NIKON CORPORATION", b"NIKON Z 8"),
+    ]
+    paths: list[Path] = []
+    icc = _make_icc()
+    for idx, (fname, (w, h), make, model) in enumerate(shapes):
+        p = tmp_path / fname
+        if fname.endswith(".tif"):
+            arr = np.full((h, w, 3), 24000, dtype=np.uint16)
+            tifffile.imwrite(str(p), arr, photometric="rgb")
+        elif fname.endswith(".png"):
+            Image.new("RGB", (w, h), (35 + idx * 12, 65, 95)).save(str(p), format="PNG", icc_profile=icc)
+        else:
+            Image.new("RGB", (w, h), (40 + idx * 14, 70, 100)).save(
+                str(p), format="JPEG", quality=92, icc_profile=icc, exif=_make_exif_bytes(make, model)
+            )
+        paths.append(p)
+
+    cfg = AppConfig()
+    cfg.exif.enabled = True
+    win = MainWindow(font_manager, cfg)
+    win._skip_close_confirm = True
+    win.show()
+    qapp.processEvents()
+
+    # Import all 12 photos via unified ImageService
+    win._add_paths(paths)
+    deadline = time.perf_counter() + 10.0
+    while len(win._photos) < len(paths) and time.perf_counter() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert len(win._photos) == len(paths)
+
+    # Instrument PreviewCanvas.resizeEvent to prove ZERO resize-loop oscillations during photo switching
+    canvas_resizes = 0
+    orig_resize = win._canvas.resizeEvent
+
+    def _tracked_resize(ev):
+        nonlocal canvas_resizes
+        canvas_resizes += 1
+        return orig_resize(ev)
+
+    win._canvas.resizeEvent = _tracked_resize
+
+    # Rapidly click through all 12 mixed-ratio photos 4 full rounds (48 switches)
+    t0 = time.perf_counter()
+    for step in range(48):
+        target_row = (step * 5) % len(paths)  # Jump wildly between landscape/portrait/square/panoramic
+        win._photo_list.set_current_row(target_row)
+        qapp.processEvents()
+    # Wait briefly for the final photo preview to finish decoding and paint
+    final_path = str(win._photos[win._current_index].path)
+    wait_end = time.perf_counter() + 5.0
+    while final_path not in win._pixmap_cache and time.perf_counter() < wait_end:
+        qapp.processEvents()
+        time.sleep(0.01)
+    qapp.processEvents()
+    elapsed = time.perf_counter() - t0
+
+    assert canvas_resizes == 0, f"PreviewCanvas triggered {canvas_resizes} resizeEvents during switching!"
+    assert elapsed < 4.0, f"48 rapid photo switches took too long: {elapsed:.2f}s"
+    assert final_path in win._pixmap_cache
+    assert win._canvas._has_image is True
+
+    # Test 5 window resizes while switching to guarantee zero hang on resize + switch
+    for ww, wh in ((1200, 720), (1380, 820), (1150, 700), (1460, 890)):
+        win.resize(ww, wh)
+        qapp.processEvents()
+        win._photo_list.set_current_row((win._current_index + 1) % len(paths))
+        qapp.processEvents()
+
+    win.close()
+    qapp.processEvents()

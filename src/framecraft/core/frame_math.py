@@ -1,0 +1,117 @@
+"""Adaptive aspect-ratio matching and exact frame margin expansion math."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from framecraft.models.config import FrameConfig
+
+
+@dataclass(frozen=True)
+class RatioSpec:
+    name: str
+    ratio: float
+    total_w_pct: float  # Total width expansion fraction (split equally left/right)
+    total_h_pct: float  # Total height expansion fraction (split equally top/bottom)
+
+
+STANDARD_RATIOS: tuple[RatioSpec, ...] = (
+    RatioSpec("3:2", 3.0 / 2.0, 0.10, 0.15),   # left/right 5.0%, top/bottom 7.5%
+    RatioSpec("2:3", 2.0 / 3.0, 0.12, 0.08),   # left/right 6.0%, top/bottom 4.0%
+    RatioSpec("16:9", 16.0 / 9.0, 0.09, 0.16), # left/right 4.5%, top/bottom 8.0%
+    RatioSpec("1:1", 1.0, 0.08, 0.08),         # left/right 4.0%, top/bottom 4.0%
+    RatioSpec("21:9", 21.0 / 9.0, 0.06, 0.14), # left/right 3.0%, top/bottom 7.0%
+)
+
+
+@dataclass(frozen=True)
+class FrameLayout:
+    left: int
+    right: int
+    top: int
+    bottom: int
+    canvas_w: int
+    canvas_h: int
+    matched_ratio_name: str
+    total_w_pct: float
+    total_h_pct: float
+
+    @property
+    def photo_w(self) -> int:
+        return self.canvas_w - self.left - self.right
+
+    @property
+    def photo_h(self) -> int:
+        return self.canvas_h - self.top - self.bottom
+
+
+def match_standard_ratio(width: int, height: int) -> RatioSpec:
+    """Match arbitrary dimensions to the closest standard ratio using log distance.
+
+    Log distance is symmetric between landscape (r > 1) and portrait (r < 1).
+    """
+    if width <= 0 or height <= 0:
+        return STANDARD_RATIOS[0]
+    r = float(width) / float(height)
+    return min(STANDARD_RATIOS, key=lambda spec: abs(math.log(r / spec.ratio)))
+
+
+def compute_frame_margins(width: int, height: int, cfg: FrameConfig) -> FrameLayout:
+    """Compute exact integer expansion margins in pixels for given photo dimensions."""
+    spec = match_standard_ratio(width, height)
+    if not cfg.enabled or width <= 0 or height <= 0:
+        return FrameLayout(
+            left=0,
+            right=0,
+            top=0,
+            bottom=0,
+            canvas_w=max(0, width),
+            canvas_h=max(0, height),
+            matched_ratio_name=spec.name,
+            total_w_pct=0.0,
+            total_h_pct=0.0,
+        )
+
+    if cfg.mode == "adaptive":
+        left = round(width * (spec.total_w_pct / 2.0))
+        right = left
+        top = round(height * (spec.total_h_pct / 2.0))
+        bottom = top
+        return FrameLayout(
+            left=left,
+            right=right,
+            top=top,
+            bottom=bottom,
+            canvas_w=width + left + right,
+            canvas_h=height + top + bottom,
+            matched_ratio_name=spec.name,
+            total_w_pct=spec.total_w_pct * 100.0,
+            total_h_pct=spec.total_h_pct * 100.0,
+        )
+
+    # Custom mode
+    if cfg.custom_unit == "px":
+        left = max(0, round(cfg.custom_left))
+        right = max(0, round(cfg.custom_right))
+        top = max(0, round(cfg.custom_top))
+        bottom = max(0, round(cfg.custom_bottom))
+    else:
+        left = max(0, round(width * (cfg.custom_left / 100.0)))
+        right = max(0, round(width * (cfg.custom_right / 100.0)))
+        top = max(0, round(height * (cfg.custom_top / 100.0)))
+        bottom = max(0, round(height * (cfg.custom_bottom / 100.0)))
+
+    total_w_pct = ((left + right) / width) * 100.0
+    total_h_pct = ((top + bottom) / height) * 100.0
+    return FrameLayout(
+        left=left,
+        right=right,
+        top=top,
+        bottom=bottom,
+        canvas_w=width + left + right,
+        canvas_h=height + top + bottom,
+        matched_ratio_name=spec.name,
+        total_w_pct=total_w_pct,
+        total_h_pct=total_h_pct,
+    )

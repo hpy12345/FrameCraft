@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Classic Nikon Yellow Emblem with iconic diagonal light rays -->
+  <defs>
+    <clipPath id="nikonBox">
+      <rect x="0" y="0" width="128" height="128" rx="6" ry="6"/>
+    </clipPath>
+    <linearGradient id="nikonYellowGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFE600"/>
+      <stop offset="100%" stop-color="#FFDC00"/>
+    </linearGradient>
+    <linearGradient id="rayGrad" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="55%" stop-color="#FFFBE0" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#nikonBox)">
+    <rect x="0" y="0" width="128" height="128" fill="url(#nikonYellowGrad)"/>
+    <!-- Iconic diagonal white light-band gradient rays across the upper/right half -->
+    <polygon points="0,78 96,0 128,0 128,22 22,102" fill="url(#rayGrad)" opacity="0.65"/>
+    <polygon points="10,98 118,0 128,0 128,16 32,112" fill="url(#rayGrad)" opacity="0.50"/>
+    <polygon points="40,128 128,28 128,54 62,128" fill="#FFF9D2" opacity="0.45"/>
+    <polygon points="78,128 128,72 128,90 94,128" fill="#FFF9D2" opacity="0.32"/>
+    <!-- Bold italic black Nikon wordmark centered across lower-middle -->
+    <g transform="translate(8, 56) scale(0.71, 0.90)" fill="#141414" fill-rule="evenodd">
+      <path d="M10 38L16.5 9h8.2l7.8 17.5L36.5 9h7.6l-6.4 29h-8.0l-8.0-17.6L17.8 38H10z"/>
+      <path d="M49.5 15.6h7.6L52.2 38h-7.6l4.9-22.4zm1.8-7.6h7.6l-1.2 5.4h-7.6l1.2-5.4z"/>
+      <path d="M62.8 9h7.5l-3.4 15.5L77.6 15.6h9.6L75.4 25.5 82.4 38h-8.8l-5.2-9.6L66.2 38h-7.4l4.0-29z"/>
+      <path d="M102.5 38.8c-8.4 0-13.6-5.2-12.6-12.2 1.0-6.9 7.2-11.8 15.4-11.8 8.3 0 13.4 5.2 12.4 12.2-1.0 7.0-7.1 11.8-15.2 11.8zm1.4-6.0c3.6 0 6.1-2.4 6.6-5.8.5-3.4-1.4-5.9-5.0-5.9s-6.3 2.5-6.8 5.9c-.5 3.4 1.5 5.8 5.2 5.8z"/>
+      <path d="M126.5 15.6h7.2l-.6 3.2c2.1-2.5 5.0-4.0 8.4-4.0 5.6 0 8.6 3.6 7.5 9.8L146.4 38h-7.5l2.4-12.2c.5-2.8-.7-4.5-3.5-4.5-2.9 0-5.1 2.0-5.7 5.2L129.8 38h-7.5l4.2-22.4z"/>
+    </g>
+  </g>
+</svg>

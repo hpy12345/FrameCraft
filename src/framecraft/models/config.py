@@ -1,0 +1,192 @@
+"""Application configuration dataclasses with resilient JSON persistence."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from typing import Any, Literal
+
+from framecraft.paths import get_settings_path
+
+FRAME_COLOR_PRESETS: list[tuple[str, str]] = [
+    ("无酸白", "#F4F2ED"),
+    ("复古相纸", "#EFE9DC"),
+    ("电影暗调", "#0E0D0C"),
+]
+
+ANCHOR_OPTIONS: list[str] = [
+    "frame_top_left",
+    "frame_top_center",
+    "frame_top_right",
+    "frame_bottom_left",
+    "frame_bottom_center",
+    "frame_bottom_right",
+    "photo_top_left",
+    "photo_top_center",
+    "photo_top_right",
+    "photo_bottom_left",
+    "photo_bottom_center",
+    "photo_bottom_right",
+]
+
+ANCHOR_LABELS: dict[str, str] = {
+    "frame_top_left": "画框顶部左侧",
+    "frame_top_center": "画框顶部居中",
+    "frame_top_right": "画框顶部右侧",
+    "frame_bottom_left": "画框底部左侧",
+    "frame_bottom_center": "画框底部居中",
+    "frame_bottom_right": "画框底部右侧",
+    "photo_top_left": "照片顶部左侧",
+    "photo_top_center": "照片顶部居中",
+    "photo_top_right": "照片顶部右侧",
+    "photo_bottom_left": "照片底部左侧",
+    "photo_bottom_center": "照片底部居中",
+    "photo_bottom_right": "照片底部右侧",
+}
+
+SEPARATOR_OPTIONS: list[tuple[str, str]] = [
+    ("宽空格", "   "),
+    ("间隔点 ·", "  ·  "),
+    ("竖线 |", "  |  "),
+    ("斜杠 /", "  /  "),
+]
+
+
+def _filter_kwargs(cls: type, data: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return {}
+    valid = {f.name for f in fields(cls)}
+    return {k: v for k, v in data.items() if k in valid}
+
+
+@dataclass
+class FrameConfig:
+    enabled: bool = True
+    mode: Literal["adaptive", "custom"] = "adaptive"
+    color: str = "#F4F2ED"
+    custom_unit: Literal["percent", "px"] = "percent"
+    custom_top: float = 7.5
+    custom_bottom: float = 7.5
+    custom_left: float = 5.0
+    custom_right: float = 5.0
+    lock_horizontal: bool = True
+    lock_vertical: bool = True
+
+
+@dataclass
+class BrandWatermarkConfig:
+    enabled: bool = True
+    style: Literal["logo", "text"] = "logo"
+    logo_choice: str = "auto"
+    preserve_logo_color: bool = True
+    anchor: str = "frame_top_center"
+    scale_pct: float = 2.3
+    color: str = "#1A1A1A"
+    opacity: float = 0.92
+    offset_x_pct: float = 0.0
+    offset_y_pct: float = 0.0
+    manual_brand: str = ""
+    font_family: str = ""
+
+
+@dataclass
+class ExifWatermarkConfig:
+    enabled: bool = False  # Default gallery preset is Top Icon + Bottom Signature
+    anchor: str = "frame_bottom_center"
+    scale_pct: float = 1.85
+    letter_spacing_pct: float = 106.0
+    color: str = "#1A1A1A"
+    opacity: float = 0.92
+    offset_x_pct: float = 0.0
+    offset_y_pct: float = 0.0
+    show_model: bool = True
+    show_lens: bool = False
+    show_focal: bool = True
+    show_aperture: bool = True
+    show_shutter: bool = True
+    show_iso: bool = True
+    show_date: bool = False
+    separator: str = "   "
+    font_family: str = ""
+    manual_fallback_text: str = ""
+
+
+@dataclass
+class SignatureWatermarkConfig:
+    enabled: bool = True
+    mode: Literal["text", "image"] = "text"
+    text: str = "林间晚来榕"
+    font_family: str = ""
+    image_path: str = ""
+    tint_image: bool = False
+    anchor: str = "frame_bottom_center"
+    scale_pct: float = 3.2
+    color: str = "#1A1A1A"
+    opacity: float = 0.95
+    offset_x_pct: float = 0.0
+    offset_y_pct: float = 0.0
+
+
+@dataclass
+class ExportConfig:
+    output_dir: str = ""
+    format_mode: Literal["original", "jpg", "png", "tiff"] = "original"
+    jpg_quality: int = 100
+    jpg_subsampling_zero: bool = True
+    preserve_icc: bool = True
+    preserve_exif: bool = True
+    overwrite_existing: bool = False
+
+
+@dataclass
+class AppConfig:
+    frame: FrameConfig = field(default_factory=FrameConfig)
+    brand: BrandWatermarkConfig = field(default_factory=BrandWatermarkConfig)
+    exif: ExifWatermarkConfig = field(default_factory=ExifWatermarkConfig)
+    signature: SignatureWatermarkConfig = field(default_factory=SignatureWatermarkConfig)
+    export: ExportConfig = field(default_factory=ExportConfig)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "AppConfig":
+        if not isinstance(data, dict):
+            return cls()
+        return cls(
+            frame=FrameConfig(**_filter_kwargs(FrameConfig, data.get("frame"))),
+            brand=BrandWatermarkConfig(**_filter_kwargs(BrandWatermarkConfig, data.get("brand"))),
+            exif=ExifWatermarkConfig(**_filter_kwargs(ExifWatermarkConfig, data.get("exif"))),
+            signature=SignatureWatermarkConfig(
+                **_filter_kwargs(SignatureWatermarkConfig, data.get("signature"))
+            ),
+            export=ExportConfig(**_filter_kwargs(ExportConfig, data.get("export"))),
+        )
+
+    def save(self, path: Path | None = None) -> None:
+        target = path or get_settings_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "AppConfig":
+        target = path or get_settings_path()
+        if not target.is_file():
+            return cls()
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            return cls.from_dict(raw)
+        except Exception:
+            return cls()
+
+    def reset_defaults(self) -> None:
+        fresh = AppConfig()
+        self.frame = fresh.frame
+        self.brand = fresh.brand
+        self.exif = fresh.exif
+        self.signature = fresh.signature
+        self.export = fresh.export

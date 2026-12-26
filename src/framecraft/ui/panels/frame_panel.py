@@ -1,0 +1,328 @@
+"""Frame settings panel: color presets, color picker, adaptive/custom margins, concise dimension readout."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QRadioButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from framecraft.core.frame_math import compute_frame_margins
+from framecraft.models.config import FRAME_COLOR_PRESETS, FrameConfig
+from framecraft.models.photo_item import PhotoItem
+from framecraft.ui.widgets.color_button import ColorButton
+
+
+def _color_dot_icon(hex_color: str) -> QIcon:
+    pm = QPixmap(14, 14)
+    pm.fill(QColor("transparent"))
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor(hex_color))
+    p.setPen(QColor("#787886"))
+    p.drawRoundedRect(1, 1, 12, 12, 3, 3)
+    p.end()
+    return QIcon(pm)
+
+
+class FramePanel(QGroupBox):
+    config_changed = Signal()
+
+    def __init__(self, cfg: FrameConfig, parent: QWidget | None = None) -> None:
+        super().__init__("画框设置", parent)
+        self.setCheckable(True)
+        self.setChecked(cfg.enabled)
+        self._cfg = cfg
+        self._current_photo: PhotoItem | None = None
+        self._syncing = False
+        self._preset_buttons: list[tuple[str, QPushButton]] = []
+
+        root = QVBoxLayout(self)
+        root.setSpacing(8)
+        root.setContentsMargins(10, 12, 10, 10)
+
+        # Color presets
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        for label, hex_val in FRAME_COLOR_PRESETS:
+            btn = QPushButton(label)
+            btn.setObjectName("presetChip")
+            btn.setIcon(_color_dot_icon(hex_val))
+            btn.setToolTip(f"{label} ({hex_val})")
+            btn.clicked.connect(lambda _checked=False, h=hex_val: self._apply_preset(h))
+            preset_row.addWidget(btn, 1)
+            self._preset_buttons.append((hex_val.upper(), btn))
+        root.addLayout(preset_row)
+
+        # Custom color picker
+        color_row = QHBoxLayout()
+        lbl_col = QLabel("画框颜色")
+        lbl_col.setObjectName("mutedLabel")
+        self._color_btn = ColorButton(cfg.color)
+        self._color_btn.color_changed.connect(self._on_color_changed)
+        color_row.addWidget(lbl_col)
+        color_row.addWidget(self._color_btn, 1)
+        root.addLayout(color_row)
+
+        # Adaptive vs Custom mode
+        mode_row = QHBoxLayout()
+        self._rb_adaptive = QRadioButton("自适应比例")
+        self._rb_custom = QRadioButton("自定义边距")
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.addButton(self._rb_adaptive)
+        self._mode_group.addButton(self._rb_custom)
+        self._rb_adaptive.toggled.connect(self._on_mode_changed)
+        mode_row.addWidget(self._rb_adaptive)
+        mode_row.addWidget(self._rb_custom)
+        mode_row.addStretch(1)
+        root.addLayout(mode_row)
+
+        # Concise adaptive readout pill (full rule table in tooltip)
+        self._adaptive_box = QWidget()
+        ab_lay = QVBoxLayout(self._adaptive_box)
+        ab_lay.setContentsMargins(0, 2, 0, 0)
+        ab_lay.setSpacing(4)
+        self._ratio_pill = QLabel("当前匹配：导入照片后自动识别")
+        self._ratio_pill.setObjectName("infoPill")
+        self._ratio_pill.setWordWrap(True)
+        self._ratio_pill.setToolTip(
+            "自适应外扩总增量（左右/上下平分）：\n"
+            "3:2 → 宽 +10% / 高 +15%\n"
+            "2:3 → 宽 +12% / 高 +8%\n"
+            "16:9 → 宽 +9% / 高 +16%\n"
+            "1:1 → 宽 +8% / 高 +8%\n"
+            "21:9 → 宽 +6% / 高 +14%\n"
+            "其他比例按最接近的标准比例自动匹配。"
+        )
+        ab_lay.addWidget(self._ratio_pill)
+        root.addWidget(self._adaptive_box)
+
+        # Custom margins box
+        self._custom_box = QWidget()
+        cb_lay = QVBoxLayout(self._custom_box)
+        cb_lay.setContentsMargins(0, 2, 0, 0)
+        cb_lay.setSpacing(6)
+
+        unit_row = QHBoxLayout()
+        unit_lbl = QLabel("边距单位")
+        unit_lbl.setObjectName("mutedLabel")
+        self._unit_combo = QComboBox()
+        self._unit_combo.addItem("百分比 (%)", "percent")
+        self._unit_combo.addItem("像素 (px)", "px")
+        self._unit_combo.currentIndexChanged.connect(self._on_unit_changed)
+        unit_row.addWidget(unit_lbl)
+        unit_row.addWidget(self._unit_combo, 1)
+        cb_lay.addLayout(unit_row)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        self._sp_left = self._make_margin_spin()
+        self._sp_right = self._make_margin_spin()
+        self._sp_top = self._make_margin_spin()
+        self._sp_bottom = self._make_margin_spin()
+
+        self._sp_left.valueChanged.connect(lambda v: self._on_margin_changed("left", v))
+        self._sp_right.valueChanged.connect(lambda v: self._on_margin_changed("right", v))
+        self._sp_top.valueChanged.connect(lambda v: self._on_margin_changed("top", v))
+        self._sp_bottom.valueChanged.connect(lambda v: self._on_margin_changed("bottom", v))
+
+        grid.addWidget(QLabel("左"), 0, 0)
+        grid.addWidget(self._sp_left, 0, 1)
+        grid.addWidget(QLabel("右"), 0, 2)
+        grid.addWidget(self._sp_right, 0, 3)
+        grid.addWidget(QLabel("上"), 1, 0)
+        grid.addWidget(self._sp_top, 1, 1)
+        grid.addWidget(QLabel("下"), 1, 2)
+        grid.addWidget(self._sp_bottom, 1, 3)
+        cb_lay.addLayout(grid)
+
+        lock_row = QHBoxLayout()
+        self._chk_lock_h = QCheckBox("左右对称")
+        self._chk_lock_v = QCheckBox("上下对称")
+        self._chk_lock_h.toggled.connect(self._on_locks_changed)
+        self._chk_lock_v.toggled.connect(self._on_locks_changed)
+        lock_row.addWidget(self._chk_lock_h)
+        lock_row.addWidget(self._chk_lock_v)
+        lock_row.addStretch(1)
+        cb_lay.addLayout(lock_row)
+        root.addWidget(self._custom_box)
+
+        # Concise output dimension readout
+        self._dim_label = QLabel("输出尺寸：—")
+        self._dim_label.setObjectName("mutedLabel")
+        self._dim_label.setWordWrap(True)
+        root.addWidget(self._dim_label)
+
+        self.toggled.connect(self._on_enabled_toggled)
+        self.sync_from_config(cfg)
+
+    def _make_margin_spin(self) -> QDoubleSpinBox:
+        sp = QDoubleSpinBox()
+        sp.setDecimals(1)
+        sp.setRange(0.0, 40.0)
+        sp.setSingleStep(0.5)
+        sp.setSuffix(" %")
+        return sp
+
+    def sync_from_config(self, cfg: FrameConfig) -> None:
+        self._cfg = cfg
+        self._syncing = True
+        self.setChecked(cfg.enabled)
+        self._color_btn.set_color(cfg.color, emit_signal=False)
+        self._update_preset_highlight(cfg.color)
+
+        self._rb_adaptive.setChecked(cfg.mode == "adaptive")
+        self._rb_custom.setChecked(cfg.mode == "custom")
+        self._adaptive_box.setVisible(cfg.mode == "adaptive")
+        self._custom_box.setVisible(cfg.mode == "custom")
+
+        idx = self._unit_combo.findData(cfg.custom_unit)
+        self._unit_combo.setCurrentIndex(max(0, idx))
+        self._update_spin_ranges(cfg.custom_unit)
+
+        self._sp_left.setValue(cfg.custom_left)
+        self._sp_right.setValue(cfg.custom_right)
+        self._sp_top.setValue(cfg.custom_top)
+        self._sp_bottom.setValue(cfg.custom_bottom)
+        self._chk_lock_h.setChecked(cfg.lock_horizontal)
+        self._chk_lock_v.setChecked(cfg.lock_vertical)
+        self._syncing = False
+        self.update_photo_readout(self._current_photo)
+
+    def _update_spin_ranges(self, unit: str) -> None:
+        is_px = unit == "px"
+        for sp in (self._sp_left, self._sp_right, self._sp_top, self._sp_bottom):
+            sp.setDecimals(0 if is_px else 1)
+            sp.setRange(0.0, 4000.0 if is_px else 50.0)
+            sp.setSingleStep(20.0 if is_px else 0.5)
+            sp.setSuffix(" px" if is_px else " %")
+
+    def _update_preset_highlight(self, hex_val: str) -> None:
+        cur = (hex_val or "").upper()
+        for preset_hex, btn in self._preset_buttons:
+            btn.setProperty("active", "true" if cur == preset_hex else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def update_photo_readout(self, photo: PhotoItem | None) -> None:
+        self._current_photo = photo
+        if photo is None:
+            self._ratio_pill.setText("当前匹配：导入照片后自动识别")
+            self._dim_label.setText("输出尺寸：—")
+            return
+        layout = compute_frame_margins(photo.width, photo.height, self._cfg)
+        self._ratio_pill.setText(
+            f"当前匹配：{layout.matched_ratio_name}（宽 +{layout.total_w_pct:.1f}% / 高 +{layout.total_h_pct:.1f}%）"
+        )
+        self._dim_label.setText(
+            f"输出尺寸：{photo.width}×{photo.height} → {layout.canvas_w}×{layout.canvas_h} px"
+        )
+
+    def _on_enabled_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        self._cfg.enabled = checked
+        self.update_photo_readout(self._current_photo)
+        self.config_changed.emit()
+
+    def _apply_preset(self, hex_val: str) -> None:
+        self._cfg.color = hex_val.upper()
+        self._color_btn.set_color(hex_val, emit_signal=False)
+        self._update_preset_highlight(hex_val)
+        self.config_changed.emit()
+
+    def _on_color_changed(self, hex_val: str) -> None:
+        if self._syncing:
+            return
+        self._cfg.color = hex_val.upper()
+        self._update_preset_highlight(hex_val)
+        self.config_changed.emit()
+
+    def _on_mode_changed(self) -> None:
+        if self._syncing:
+            return
+        mode = "adaptive" if self._rb_adaptive.isChecked() else "custom"
+        self._cfg.mode = mode
+        self._adaptive_box.setVisible(mode == "adaptive")
+        self._custom_box.setVisible(mode == "custom")
+        self.update_photo_readout(self._current_photo)
+        self.config_changed.emit()
+
+    def _on_unit_changed(self) -> None:
+        if self._syncing:
+            return
+        unit = self._unit_combo.currentData()
+        self._cfg.custom_unit = unit
+        self._syncing = True
+        self._update_spin_ranges(unit)
+        if unit == "px":
+            if self._current_photo:
+                w, h = self._current_photo.width, self._current_photo.height
+                self._sp_left.setValue(round(w * 0.05))
+                self._sp_right.setValue(round(w * 0.05))
+                self._sp_top.setValue(round(h * 0.075))
+                self._sp_bottom.setValue(round(h * 0.075))
+            else:
+                self._sp_left.setValue(200)
+                self._sp_right.setValue(200)
+                self._sp_top.setValue(260)
+                self._sp_bottom.setValue(260)
+        else:
+            self._sp_left.setValue(5.0)
+            self._sp_right.setValue(5.0)
+            self._sp_top.setValue(7.5)
+            self._sp_bottom.setValue(7.5)
+        self._cfg.custom_left = self._sp_left.value()
+        self._cfg.custom_right = self._sp_right.value()
+        self._cfg.custom_top = self._sp_top.value()
+        self._cfg.custom_bottom = self._sp_bottom.value()
+        self._syncing = False
+        self.update_photo_readout(self._current_photo)
+        self.config_changed.emit()
+
+    def _on_margin_changed(self, side: str, val: float) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        if side == "left":
+            self._cfg.custom_left = val
+            if self._cfg.lock_horizontal:
+                self._cfg.custom_right = val
+                self._sp_right.setValue(val)
+        elif side == "right":
+            self._cfg.custom_right = val
+            if self._cfg.lock_horizontal:
+                self._cfg.custom_left = val
+                self._sp_left.setValue(val)
+        elif side == "top":
+            self._cfg.custom_top = val
+            if self._cfg.lock_vertical:
+                self._cfg.custom_bottom = val
+                self._sp_bottom.setValue(val)
+        elif side == "bottom":
+            self._cfg.custom_bottom = val
+            if self._cfg.lock_vertical:
+                self._cfg.custom_top = val
+                self._sp_top.setValue(val)
+        self._syncing = False
+        self.update_photo_readout(self._current_photo)
+        self.config_changed.emit()
+
+    def _on_locks_changed(self) -> None:
+        if self._syncing:
+            return
+        self._cfg.lock_horizontal = self._chk_lock_h.isChecked()
+        self._cfg.lock_vertical = self._chk_lock_v.isChecked()

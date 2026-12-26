@@ -1,0 +1,310 @@
+"""Export settings panel (ACR quality input) and deadlock-immune stdlib-thread batch export dialog."""
+
+from __future__ import annotations
+
+import os
+import queue
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QProgressBar,
+    QPushButton,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from framecraft.core.exporter import (
+    ExportResult,
+    export_photo_with_stamps,
+    resolve_output_extension,
+)
+from framecraft.core.frame_math import compute_frame_margins
+from framecraft.core.renderer import PhotoRenderer
+from framecraft.models.config import AppConfig, ExportConfig
+from framecraft.models.photo_item import PhotoItem
+from framecraft.ui.widgets.acr_slider import AcrSlider
+
+
+class ExportPanel(QGroupBox):
+    config_changed = Signal()
+    export_clicked = Signal()
+
+    def __init__(self, cfg: ExportConfig, parent: QWidget | None = None) -> None:
+        super().__init__("导出设置", parent)
+        self._cfg = cfg
+        self._current_photo: PhotoItem | None = None
+        self._syncing = False
+
+        root = QVBoxLayout(self)
+        root.setSpacing(8)
+        root.setContentsMargins(10, 12, 10, 10)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(5)
+        self._ed_dir = QLineEdit()
+        self._ed_dir.setPlaceholderText("默认：原图目录/输出_水印版")
+        self._ed_dir.setMinimumWidth(90)
+        self._ed_dir.textChanged.connect(self._on_changed)
+        btn_browse = QPushButton("选择")
+        btn_browse.clicked.connect(self._browse_dir)
+        btn_open = QPushButton("打开")
+        btn_open.setToolTip("在资源管理器中打开导出目录")
+        btn_open.clicked.connect(self._open_dir)
+        dir_row.addWidget(self._ed_dir, 1)
+        dir_row.addWidget(btn_browse)
+        dir_row.addWidget(btn_open)
+        form.addRow("导出目录", dir_row)
+
+        self._cb_format = QComboBox()
+        self._cb_format.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._cb_format.setMinimumContentsLength(12)
+        self._cb_format.addItem("保持原格式", "original")
+        self._cb_format.addItem("JPG", "jpg")
+        self._cb_format.addItem("PNG 无损", "png")
+        self._cb_format.addItem("TIFF 无损", "tiff")
+        self._cb_format.currentIndexChanged.connect(self._on_changed)
+        form.addRow("输出格式", self._cb_format)
+
+        self._sl_quality = AcrSlider(70.0, 100.0, 100.0, decimals=0, step=1.0, suffix="")
+        self._sl_quality.value_changed.connect(self._on_changed)
+        form.addRow("JPG 质量", self._sl_quality)
+
+        root.addLayout(form)
+
+        self._chk_sub0 = QCheckBox("JPG 关闭色度抽样")
+        self._chk_sub0.setToolTip("启用 4:4:4 全色彩采样 (subsampling=0)，文字与签名边缘更锐利。")
+        self._chk_icc = QCheckBox("保留原图 ICC 色彩配置")
+        self._chk_icc.setToolTip("完整写回源图 sRGB / Display P3 / Adobe RGB 等色彩配置文件。")
+        self._chk_exif = QCheckBox("保留原图 EXIF 信息")
+        self._chk_exif.setToolTip("保留拍摄元数据，并自动修正旋转标记 Orientation=1。")
+        self._chk_overwrite = QCheckBox("同名导出文件直接覆盖")
+        self._chk_overwrite.setToolTip("仅针对重复导出的 _水印版 文件；程序永不修改原始照片。")
+        for chk in (self._chk_sub0, self._chk_icc, self._chk_exif, self._chk_overwrite):
+            chk.toggled.connect(self._on_changed)
+            root.addWidget(chk)
+
+        self._name_preview = QLabel("命名：{原文件名}_水印版.{原扩展名}")
+        self._name_preview.setObjectName("infoPill")
+        self._name_preview.setWordWrap(True)
+        root.addWidget(self._name_preview)
+
+        self._btn_export = QPushButton("开始批量导出")
+        self._btn_export.setObjectName("primaryButton")
+        self._btn_export.setMinimumHeight(34)
+        self._btn_export.clicked.connect(self.export_clicked.emit)
+        root.addWidget(self._btn_export)
+
+        self.sync_from_config(cfg)
+
+    def sync_from_config(self, cfg: ExportConfig) -> None:
+        self._cfg = cfg
+        self._syncing = True
+        self._ed_dir.setText(cfg.output_dir)
+        idx = self._cb_format.findData(cfg.format_mode)
+        self._cb_format.setCurrentIndex(max(0, idx))
+        self._sl_quality.set_value(float(cfg.jpg_quality))
+        self._chk_sub0.setChecked(cfg.jpg_subsampling_zero)
+        self._chk_icc.setChecked(cfg.preserve_icc)
+        self._chk_exif.setChecked(cfg.preserve_exif)
+        self._chk_overwrite.setChecked(cfg.overwrite_existing)
+        self._syncing = False
+        self.update_filename_preview(self._current_photo)
+
+    def update_filename_preview(self, photo: PhotoItem | None) -> None:
+        self._current_photo = photo
+        if photo is None:
+            self._name_preview.setText("命名：{原文件名}_水印版.{原扩展名}")
+            return
+        ext = resolve_output_extension(photo.path, self._cfg)
+        self._name_preview.setText(f"示例：{photo.path.stem}_水印版{ext}")
+
+    def _on_changed(self, *_args) -> None:
+        if self._syncing:
+            return
+        self._cfg.output_dir = self._ed_dir.text().strip()
+        self._cfg.format_mode = self._cb_format.currentData()
+        self._cfg.jpg_quality = int(round(self._sl_quality.value()))
+        self._cfg.jpg_subsampling_zero = self._chk_sub0.isChecked()
+        self._cfg.preserve_icc = self._chk_icc.isChecked()
+        self._cfg.preserve_exif = self._chk_exif.isChecked()
+        self._cfg.overwrite_existing = self._chk_overwrite.isChecked()
+        self.update_filename_preview(self._current_photo)
+        self.config_changed.emit()
+
+    def _browse_dir(self) -> None:
+        start = self._cfg.output_dir or (str(self._current_photo.path.parent) if self._current_photo else "")
+        chosen = QFileDialog.getExistingDirectory(self, "选择导出目录", start)
+        if chosen:
+            self._ed_dir.setText(chosen)
+
+    def _open_dir(self) -> None:
+        target = self._cfg.output_dir.strip()
+        if not target and self._current_photo is not None:
+            target = str(self._current_photo.path.parent / "输出_水印版")
+        if target:
+            p = Path(target)
+            p.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(p))
+
+
+class BatchExportDialog(QDialog):
+    """Uses stdlib ThreadPoolExecutor + SimpleQueue + main-thread QTimer (0 cross-thread Qt signals = 0 GIL deadlocks)."""
+
+    def __init__(
+        self,
+        photos: list[PhotoItem],
+        config: AppConfig,
+        renderer: PhotoRenderer,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("批量高画质导出")
+        self.setMinimumSize(490, 320)
+        self._photos = list(photos)
+        self._config = config
+        self._renderer = renderer
+        self._results: list[ExportResult] = []
+        self._last_output_dir: Path | None = None
+        self._next_idx = 0
+        self._cancelled = False
+        self._in_flight = False
+
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fc-export")
+        self._done_queue: queue.SimpleQueue[ExportResult] = queue.SimpleQueue()
+
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        lay.setContentsMargins(16, 16, 16, 16)
+
+        self._status = QLabel(f"准备导出 {len(photos)} 张照片...")
+        self._status.setStyleSheet("font-weight:600; color:#E2C088;")
+        lay.addWidget(self._status)
+
+        self._bar = QProgressBar()
+        self._bar.setRange(0, max(1, len(photos)))
+        self._bar.setValue(0)
+        lay.addWidget(self._bar)
+
+        self._log = QTextEdit()
+        self._log.setReadOnly(True)
+        self._log.setStyleSheet(
+            "background-color:#121216; border:1px solid #2F2F38; border-radius:6px; font-size:11px; color:#C8C8D0;"
+        )
+        lay.addWidget(self._log, 1)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self._btn_open = QPushButton("打开导出目录")
+        self._btn_open.setEnabled(False)
+        self._btn_open.clicked.connect(self._open_output)
+        self._btn_close = QPushButton("取消")
+        self._btn_close.clicked.connect(self._on_cancel_or_close)
+        btns.addWidget(self._btn_open)
+        btns.addWidget(self._btn_close)
+        lay.addLayout(btns)
+
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(25)
+        self._poll_timer.timeout.connect(self._poll_results)
+        self._poll_timer.start()
+
+        QTimer.singleShot(0, self._dispatch_next)
+
+    def _dispatch_next(self) -> None:
+        if self._cancelled or self._next_idx >= len(self._photos):
+            self._finish()
+            return
+
+        photo = self._photos[self._next_idx]
+        total = len(self._photos)
+        self._status.setText(f"正在导出 ({self._next_idx + 1}/{total})：{photo.display_name}")
+
+        try:
+            layout = compute_frame_margins(photo.width, photo.height, self._config.frame)
+            stamps = self._renderer.render_watermark_stamps(photo, layout, self._config)
+        except Exception as exc:
+            self._handle_result(ExportResult(source=photo.path, output=None, ok=False, message=str(exc)))
+            return
+
+        self._in_flight = True
+        q = self._done_queue
+        cfg = self._config
+
+        def _job() -> None:
+            res = export_photo_with_stamps(photo, cfg, layout, stamps)
+            q.put(res)
+
+        self._executor.submit(_job)
+
+    def _poll_results(self) -> None:
+        try:
+            res = self._done_queue.get_nowait()
+        except queue.Empty:
+            return
+        self._handle_result(res)
+
+    def _handle_result(self, res: ExportResult) -> None:
+        self._in_flight = False
+        self._results.append(res)
+        self._next_idx += 1
+        self._bar.setValue(self._next_idx)
+
+        if res.ok and res.output:
+            self._last_output_dir = res.output.parent
+            self._log.append(f"✓ {res.source.name} → {res.output.name} ({res.canvas_w}×{res.canvas_h})")
+        else:
+            self._log.append(f"✗ {res.source.name}：{res.message}")
+
+        QTimer.singleShot(0, self._dispatch_next)
+
+    def _finish(self) -> None:
+        self._poll_timer.stop()
+        self._executor.shutdown(wait=False)
+        ok_count = sum(1 for r in self._results if r.ok)
+        fail_count = len(self._results) - ok_count
+        prefix = "已取消" if self._cancelled else "导出完成"
+        self._status.setText(f"{prefix}：成功 {ok_count} 张，失败 {fail_count} 张")
+        self._btn_open.setEnabled(self._last_output_dir is not None)
+        self._btn_close.setText("完成")
+        self._btn_close.setEnabled(True)
+        self._btn_close.setObjectName("primaryButton")
+        self._btn_close.style().unpolish(self._btn_close)
+        self._btn_close.style().polish(self._btn_close)
+
+    def _open_output(self) -> None:
+        if self._last_output_dir and self._last_output_dir.exists():
+            os.startfile(str(self._last_output_dir))
+
+    def _on_cancel_or_close(self) -> None:
+        self._cancelled = True
+        self._poll_timer.stop()
+        if self._in_flight:
+            self._status.setText("正在等待当前照片写入完成...")
+            self._btn_close.setEnabled(False)
+            self._executor.shutdown(wait=True, cancel_futures=True)
+        else:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+        self.accept()
+
+    def closeEvent(self, event) -> None:
+        self._cancelled = True
+        self._poll_timer.stop()
+        self._executor.shutdown(wait=self._in_flight, cancel_futures=True)
+        super().closeEvent(event)
