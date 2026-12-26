@@ -58,8 +58,11 @@ class PreviewCanvas(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
         self._base_pixmap: QPixmap | None = None
+        self._bg_pixmap: QPixmap | None = None
         self._layout: FrameLayout | None = None
         self._frame_color = QColor("#F4F2ED")
+        self._inner_style: str = "none"
+        self._is_dark_frame: bool = False
         self._stamps: list[PreviewPixmapStamp] = []
         self._canvas_rect = QRectF(0.0, 0.0, 100.0, 100.0)
 
@@ -75,6 +78,7 @@ class PreviewCanvas(QWidget):
 
     def clear_preview(self) -> None:
         self._base_pixmap = None
+        self._bg_pixmap = None
         self._layout = None
         self._stamps = []
         self._has_image = False
@@ -101,6 +105,9 @@ class PreviewCanvas(QWidget):
         frame_color: str,
         stamps: list[PreviewPixmapStamp],
         reset_fit: bool = False,
+        bg_pixmap: QPixmap | None = None,
+        inner_style: str = "none",
+        is_dark_frame: bool = False,
     ) -> None:
         """< 0.5 ms pure-state update followed by a single coalesced Qt repaint."""
         new_rect = QRectF(0.0, 0.0, float(layout.canvas_w), float(layout.canvas_h))
@@ -108,6 +115,9 @@ class PreviewCanvas(QWidget):
 
         self._layout = layout
         self._frame_color = QColor(frame_color)
+        self._bg_pixmap = bg_pixmap
+        self._inner_style = inner_style
+        self._is_dark_frame = is_dark_frame
         self._stamps = stamps
         self._canvas_rect = new_rect
         self._has_image = True
@@ -236,20 +246,47 @@ class PreviewCanvas(QWidget):
             r = screen_frame.adjusted(-spread, -spread + y_off, spread, spread + y_off)
             painter.drawRoundedRect(r, spread * 0.65, spread * 0.65)
 
-        # Draw frame, photo, and watermark stamps in canvas coordinates
+        # Draw frame, inner edge finish, photo, and watermark stamps in canvas coordinates
         painter.save()
         painter.translate(ox, oy)
         painter.scale(scale, scale)
 
-        painter.fillRect(self._canvas_rect, self._frame_color)
+        if self._bg_pixmap is not None and not self._bg_pixmap.isNull():
+            painter.drawPixmap(self._canvas_rect, self._bg_pixmap, QRectF(self._bg_pixmap.rect()))
+        else:
+            painter.fillRect(self._canvas_rect, self._frame_color)
 
         layout = self._layout
         photo_w = max(1.0, float(layout.canvas_w - layout.left - layout.right))
         photo_h = max(1.0, float(layout.canvas_h - layout.top - layout.bottom))
         photo_rect = QRectF(float(layout.left), float(layout.top), photo_w, photo_h)
+        has_border = (layout.left > 0 or layout.right > 0 or layout.top > 0 or layout.bottom > 0)
+
+        # Gallery soft drop shadow cast by photo onto frame/mat (feathered to match export Gaussian falloff)
+        if has_border and self._inner_style == "shadow":
+            short_side = min(photo_w, photo_h)
+            base_spread = max(3.5, short_side * 0.018)
+            base_alpha = 34 if self._bg_pixmap is not None else 21
+            painter.setPen(Qt.PenStyle.NoPen)
+            for frac, a_mult in ((0.24, 1.0), (0.55, 0.70), (0.92, 0.44), (1.35, 0.24), (1.85, 0.11)):
+                sp = base_spread * frac
+                y_off = sp * 0.42
+                painter.setBrush(QColor(0, 0, 0, max(2, int(round(base_alpha * a_mult)))))
+                r = photo_rect.adjusted(-sp, -sp + y_off, sp, sp + y_off)
+                painter.drawRoundedRect(r, sp * 0.55, sp * 0.55)
 
         if self._base_pixmap is not None and not self._base_pixmap.isNull():
             painter.drawPixmap(photo_rect, self._base_pixmap, QRectF(self._base_pixmap.rect()))
+
+        # Subtle outer hairline edge separating bright photos from white frames
+        if has_border and self._inner_style == "hairline":
+            bw = max(1.0 / max(0.05, scale), min(photo_w, photo_h) * 0.0012)
+            col = QColor(255, 255, 255, 58) if self._is_dark_frame else QColor(0, 0, 0, 48)
+            pen = QPen(col, bw)
+            pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(photo_rect.adjusted(-bw * 0.5, -bw * 0.5, bw * 0.5, bw * 0.5))
 
         for st in self._stamps:
             if st.pixmap.isNull():

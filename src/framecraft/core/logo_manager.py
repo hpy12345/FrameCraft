@@ -37,14 +37,66 @@ _FRIENDLY_NAMES: dict[str, str] = {
 }
 
 _HEX_FILL_RE = re.compile(r'#[0-9a-fA-F]{3,8}')
+_DARK_FILL_ATTR_RE = re.compile(
+    r'(fill\s*=\s*["\'])\s*(?:#000000|#000|black|rgb\(\s*0\s*,\s*0\s*,\s*0\s*\)|#111111|#141414|#150301)\s*(["\'])',
+    re.IGNORECASE,
+)
+_DARK_FILL_CSS_RE = re.compile(
+    r'(fill\s*:\s*)(?:#000000|#000|black|rgb\(\s*0\s*,\s*0\s*,\s*0\s*\)|#111111|#141414|#150301)(?=[;\s"\'])',
+    re.IGNORECASE,
+)
+# Solid-background colored badges must keep their original ink inside their own colored box
+_OPAQUE_BADGE_STEMS: set[str] = {"nikon_yellow", "leica", "xiaomi", "om_system"}
+
 _LOGO_LIST_CACHE: list["LogoEntry"] | None = None
 _LOGO_MAP_CACHE: dict[str, "LogoEntry"] | None = None
+_DARK_SVG_CACHE: dict[str, bytes | None] = {}
 
 
 def invalidate_logo_cache() -> None:
     global _LOGO_LIST_CACHE, _LOGO_MAP_CACHE
     _LOGO_LIST_CACHE = None
     _LOGO_MAP_CACHE = None
+    _DARK_SVG_CACHE.clear()
+
+
+def is_dark_hex_color(hex_color: str) -> bool:
+    """Return True when a hex color has low perceptual luminance (dark frame)."""
+    h = (hex_color or "").strip().lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) < 6:
+        return False
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    except ValueError:
+        return False
+    luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return luma < 96.0
+
+
+def get_dark_adapted_svg_bytes(svg_path: Path, light_ink: str = "#F2EFE9") -> bytes | None:
+    """Invert pure-black paths to gallery white on dark frames while preserving brand accent colors (e.g. Fujifilm red)."""
+    key = f"{svg_path.resolve()}::{light_ink}".lower()
+    if key in _DARK_SVG_CACHE:
+        return _DARK_SVG_CACHE[key]
+    if svg_path.stem.lower() in _OPAQUE_BADGE_STEMS:
+        _DARK_SVG_CACHE[key] = None
+        return None
+    try:
+        text = svg_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        _DARK_SVG_CACHE[key] = None
+        return None
+
+    adapted = _DARK_FILL_ATTR_RE.sub(rf"\1{light_ink}\2", text)
+    adapted = _DARK_FILL_CSS_RE.sub(rf"\1{light_ink}", adapted)
+    if adapted != text:
+        data = adapted.encode("utf-8")
+        _DARK_SVG_CACHE[key] = data
+        return data
+    _DARK_SVG_CACHE[key] = None
+    return None
 
 
 @dataclass(frozen=True)

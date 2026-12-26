@@ -90,6 +90,22 @@ def compute_frame_margins(width: int, height: int, cfg: FrameConfig) -> FrameLay
             total_h_pct=spec.total_h_pct * 100.0,
         )
 
+    if cfg.mode == "polaroid":
+        short_side = min(width, height)
+        side = max(1, round(short_side * 0.055))
+        bottom = max(1, round(short_side * 0.185))
+        return FrameLayout(
+            left=side,
+            right=side,
+            top=side,
+            bottom=bottom,
+            canvas_w=width + side * 2,
+            canvas_h=height + side + bottom,
+            matched_ratio_name="拍立得宽底",
+            total_w_pct=((side * 2) / width) * 100.0,
+            total_h_pct=((side + bottom) / height) * 100.0,
+        )
+
     # Custom mode
     if cfg.custom_unit == "px":
         left = max(0, round(cfg.custom_left))

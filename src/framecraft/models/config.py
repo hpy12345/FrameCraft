@@ -63,8 +63,12 @@ def _filter_kwargs(cls: type, data: dict[str, Any] | None) -> dict[str, Any]:
 @dataclass
 class FrameConfig:
     enabled: bool = True
-    mode: Literal["adaptive", "custom"] = "adaptive"
+    style: Literal["solid", "blur"] = "solid"
+    mode: Literal["adaptive", "polaroid", "custom"] = "adaptive"
     color: str = "#F4F2ED"
+    inner_style: Literal["none", "hairline", "shadow"] = "none"
+    blur_radius: float = 32.0
+    blur_dim_pct: float = -18.0
     custom_unit: Literal["percent", "px"] = "percent"
     custom_top: float = 7.5
     custom_bottom: float = 7.5

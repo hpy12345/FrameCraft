@@ -104,11 +104,48 @@ def build_builtin_presets() -> list[StylePreset]:
     p5.signature.anchor = "frame_bottom_right"
     p5.signature.scale_pct = 3.4
 
+    # 6. Frosted-glass ambient blur darkroom (v2.0)
+    p6 = AppConfig()
+    p6.frame.style = "blur"
+    p6.frame.mode = "adaptive"
+    p6.frame.inner_style = "shadow"
+    p6.frame.blur_radius = 36.0
+    p6.frame.blur_dim_pct = -22.0
+    p6.brand.enabled = True
+    p6.brand.anchor = "frame_top_center"
+    p6.brand.color = "#F4F2ED"
+    p6.exif.enabled = True
+    p6.exif.anchor = "frame_bottom_center"
+    p6.exif.color = "#ECE8E0"
+    p6.exif.letter_spacing_pct = 106.0
+    p6.signature.enabled = True
+    p6.signature.anchor = "frame_bottom_right"
+    p6.signature.color = "#F4F2ED"
+
+    # 7. Polaroid wide-chin film gallery (v2.0)
+    p7 = AppConfig()
+    p7.frame.style = "solid"
+    p7.frame.color = "#EFE9DC"
+    p7.frame.mode = "polaroid"
+    p7.frame.inner_style = "hairline"
+    p7.brand.enabled = True
+    p7.brand.anchor = "frame_bottom_left"
+    p7.brand.color = "#1A1A1A"
+    p7.exif.enabled = True
+    p7.exif.anchor = "frame_bottom_center"
+    p7.exif.color = "#2A2A2A"
+    p7.exif.letter_spacing_pct = 106.0
+    p7.signature.enabled = True
+    p7.signature.anchor = "frame_bottom_right"
+    p7.signature.color = "#1A1A1A"
+
     return [
         StylePreset.from_config("默认画廊 · 顶图标底签名", p1, is_builtin=True),
         StylePreset.from_config("影像参数 · 顶图标底参数", p2, is_builtin=True),
         StylePreset.from_config("全信息画廊", p3, is_builtin=True),
         StylePreset.from_config("电影暗调", p4, is_builtin=True),
+        StylePreset.from_config("毛玻璃暗房 · 沉浸光影", p6, is_builtin=True),
+        StylePreset.from_config("拍立得宽底 · 叙事胶片", p7, is_builtin=True),
         StylePreset.from_config("纯签名印记", p5, is_builtin=True),
     ]
 

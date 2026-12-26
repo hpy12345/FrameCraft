@@ -27,7 +27,11 @@ from framecraft import __app_name__, __app_name_en__, __version__
 from framecraft.core.font_manager import FontManager
 from framecraft.core.frame_math import compute_frame_margins
 from framecraft.core.image_service import ImageService
-from framecraft.core.renderer import PhotoRenderer
+from framecraft.core.renderer import (
+    PhotoRenderer,
+    build_blur_background_qpixmap,
+    is_frame_dark,
+)
 from framecraft.models.config import AppConfig
 from framecraft.models.photo_item import PhotoItem
 from framecraft.models.presets import PresetManager, StylePreset
@@ -62,10 +66,11 @@ class MainWindow(QMainWindow):
         self._skip_close_confirm: bool = False
         self._closing: bool = False
 
-        # Generous 24-photo main-thread QPixmap LRU cache
+        # Generous 24-photo main-thread QPixmap LRU cache + single-entry blur bg cache
         self._pixmap_cache: OrderedDict[str, QPixmap] = OrderedDict()
         self._max_pixmap_cache = 24
         self._prefetch_in_flight: set[str] = set()
+        self._blur_bg_cache: tuple[tuple, QPixmap] | None = None
 
         # Single priority-ordered daemon worker (preview > import > thumbs > prefetch; 0 cross-thread Qt calls)
         self._image_service = ImageService()
@@ -378,6 +383,8 @@ class MainWindow(QMainWindow):
             return
         removed = self._photos.pop(row)
         self._pixmap_cache.pop(str(removed.path), None)
+        if self._blur_bg_cache is not None and self._blur_bg_cache[0][0] == str(removed.path):
+            self._blur_bg_cache = None
         if not self._photos:
             self._current_index = -1
             self._thumb_gen = self._image_service.reset_thumb_generation()
@@ -397,6 +404,7 @@ class MainWindow(QMainWindow):
         self._current_index = -1
         self._pixmap_cache.clear()
         self._prefetch_in_flight.clear()
+        self._blur_bg_cache = None
         self._renderer.clear_cache()
         self._thumb_gen = self._image_service.reset_thumb_generation()
         self._photo_list.set_photos([], 0)
@@ -435,9 +443,18 @@ class MainWindow(QMainWindow):
             pw, ph = _preview_target_size(photo, PREVIEW_MAX_EDGE)
             layout = compute_frame_margins(pw, ph, self._cfg.frame)
             stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._cfg)
+            bg_pm = self._get_preview_blur_bg(key, thumb_pm, layout)
             self._canvas.set_base_photo_pixmap(thumb_pm)
             self._canvas.set_loading_hint("高清加载中...")
-            self._canvas.update_scene_layers(layout, self._cfg.frame.color, stamps, reset_fit=reset_fit)
+            self._canvas.update_scene_layers(
+                layout,
+                self._cfg.frame.color,
+                stamps,
+                reset_fit=reset_fit,
+                bg_pixmap=bg_pm,
+                inner_style=self._cfg.frame.inner_style,
+                is_dark_frame=is_frame_dark(self._cfg.frame),
+            )
         else:
             self._canvas.set_loading_hint(f"加载中：{photo.display_name}")
 
@@ -463,6 +480,28 @@ class MainWindow(QMainWindow):
 
         self._preview_req_id = self._image_service.request_preview(photo.path, PREVIEW_MAX_EDGE)
 
+    def _get_preview_blur_bg(self, key: str, base_pm: QPixmap, layout) -> QPixmap | None:
+        if not self._cfg.frame.enabled or self._cfg.frame.style != "blur":
+            return None
+        cache_key = (
+            key,
+            layout.canvas_w,
+            layout.canvas_h,
+            round(self._cfg.frame.blur_radius, 1),
+            round(self._cfg.frame.blur_dim_pct, 1),
+        )
+        if self._blur_bg_cache is not None and self._blur_bg_cache[0] == cache_key:
+            return self._blur_bg_cache[1]
+        bg_pm = build_blur_background_qpixmap(
+            base_pm,
+            layout.canvas_w,
+            layout.canvas_h,
+            blur_radius=self._cfg.frame.blur_radius,
+            dim_pct=self._cfg.frame.blur_dim_pct,
+        )
+        self._blur_bg_cache = (cache_key, bg_pm)
+        return bg_pm
+
     def _refresh_scene_overlay(self, reset_fit: bool = False) -> None:
         if not (0 <= self._current_index < len(self._photos)):
             return
@@ -471,19 +510,25 @@ class MainWindow(QMainWindow):
         pm = self._pixmap_cache.get(key)
         if pm is not None and not pm.isNull():
             pw, ph = pm.width(), pm.height()
+            src_for_blur = pm
         else:
             thumb_pm = self._photo_list.get_cached_thumb(key)
             if thumb_pm is None or thumb_pm.isNull():
                 return
             pw, ph = _preview_target_size(photo, PREVIEW_MAX_EDGE)
+            src_for_blur = thumb_pm
         try:
             layout = compute_frame_margins(pw, ph, self._cfg.frame)
             stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._cfg)
+            bg_pm = self._get_preview_blur_bg(key, src_for_blur, layout)
             self._canvas.update_scene_layers(
                 layout,
                 self._cfg.frame.color,
                 stamps,
                 reset_fit=reset_fit,
+                bg_pixmap=bg_pm,
+                inner_style=self._cfg.frame.inner_style,
+                is_dark_frame=is_frame_dark(self._cfg.frame),
             )
             self._update_status_for_photo(photo)
         except Exception as exc:

@@ -494,3 +494,119 @@ def test_rapid_photo_switching_mixed_ratios_no_freeze(tmp_path: Path, font_manag
 
     win.close()
     qapp.processEvents()
+
+
+def test_v2_smart_dark_svg_inversion_fujifilm_vs_nikon(tmp_path: Path, font_manager: FontManager):
+    """On dark frames, Fujifilm black letters invert to gallery white while red 'I' stays red; Nikon Yellow stays yellow+black."""
+    src_fuji = tmp_path / "fuji_night.jpg"
+    Image.new("RGB", (1200, 800), (28, 36, 48)).save(
+        str(src_fuji), format="JPEG", exif=_make_exif_bytes(b"FUJIFILM", b"X-T5")
+    )
+    cfg = AppConfig()
+    cfg.frame.color = "#0E0D0C"
+    cfg.brand.enabled = True
+    cfg.brand.anchor = "frame_top_center"
+    cfg.brand.preserve_logo_color = True
+    cfg.signature.enabled = False
+    cfg.exif.enabled = False
+
+    renderer = PhotoRenderer(font_manager)
+    img, layout = renderer.render_preview(inspect_photo_metadata(src_fuji), cfg, max_edge=1200)
+    top_band = np.asarray(img.crop((300, 0, 900, layout.top)))
+    # Must contain bright gallery white pixels (inverted letters) AND Fujifilm red accent pixels
+    white_px = ((top_band[..., 0] > 210) & (top_band[..., 1] > 210) & (top_band[..., 2] > 200)).sum()
+    red_px = ((top_band[..., 0] > 180) & (top_band[..., 1] < 70) & (top_band[..., 2] < 90)).sum()
+    assert white_px > 100, f"Expected Fujifilm letters inverted to white on dark frame, got {white_px}"
+    assert red_px >= 8, f"Expected Fujifilm red accent preserved on dark frame, got {red_px}"
+
+    # Nikon Yellow badge must remain yellow + black even on dark frames
+    src_nikon = tmp_path / "nikon_night.jpg"
+    Image.new("RGB", (1200, 800), (28, 36, 48)).save(
+        str(src_nikon), format="JPEG", exif=_make_exif_bytes(b"NIKON CORPORATION", b"NIKON Z 8")
+    )
+    img_n, layout_n = renderer.render_preview(inspect_photo_metadata(src_nikon), cfg, max_edge=1200)
+    top_n = np.asarray(img_n.crop((450, 0, 850, layout_n.top)))
+    yellow_px = ((top_n[..., 0] > 220) & (top_n[..., 1] > 190) & (top_n[..., 2] < 45)).sum()
+    assert yellow_px > 100, "Nikon Yellow badge must keep its authentic yellow on dark frames"
+
+
+def test_v2_blur_frame_and_inner_styles_preserve_exact_pixels(tmp_path: Path, font_manager: FontManager):
+    """Frosted-glass blur frame + gallery shadow & hairline must NEVER modify a single original photo pixel (8-bit & 16-bit)."""
+    icc_bytes = _make_icc()
+    rng = np.random.default_rng(2026)
+
+    # 8-bit colorful gradient PNG (so blur border has rich color variation)
+    h, w = 600, 900
+    yy, xx = np.mgrid[0:h, 0:w]
+    px = np.stack(
+        [
+            ((xx / w) * 200 + 30).astype(np.uint8),
+            ((yy / h) * 180 + 40).astype(np.uint8),
+            (((xx + yy) / (w + h)) * 160 + 50).astype(np.uint8),
+        ],
+        axis=-1,
+    )
+    src_png = tmp_path / "sunset.png"
+    Image.fromarray(px, mode="RGB").save(str(src_png), format="PNG", icc_profile=icc_bytes)
+
+    cfg = AppConfig()
+    cfg.frame.style = "blur"
+    cfg.frame.inner_style = "shadow"
+    cfg.frame.blur_radius = 36.0
+    cfg.frame.blur_dim_pct = -20.0
+    cfg.brand.enabled = False
+    cfg.signature.enabled = False
+    cfg.export.output_dir = str(tmp_path / "out_blur")
+
+    item = inspect_photo_metadata(src_png)
+    res = export_photo(item, cfg, PhotoRenderer(font_manager))
+    assert res.ok and res.output is not None
+    with Image.open(res.output) as out_p:
+        assert out_p.info.get("icc_profile") == icc_bytes
+        layout = compute_frame_margins(w, h, cfg.frame)
+        assert out_p.size == (layout.canvas_w, layout.canvas_h)
+        # Original photo pixels must be 100% bit-for-bit untouched
+        inner = np.asarray(out_p.crop((layout.left, layout.top, layout.left + w, layout.top + h)))
+        assert np.array_equal(inner, px), "Blur frame + shadow altered original photo pixels!"
+        # Outer blur border must have smooth color variation (not a flat solid color)
+        top_border = np.asarray(out_p.crop((0, 0, layout.canvas_w, layout.top)))
+        assert float(top_border.std()) > 5.0, "Expected ambient blurred border color variation"
+
+    # 16-bit TIFF with hairline inner style
+    arr16 = rng.integers(1000, 64000, size=(500, 750, 3), dtype=np.uint16)
+    src_tif = tmp_path / "snow16.tif"
+    tifffile.imwrite(
+        str(src_tif),
+        arr16,
+        photometric="rgb",
+        extratags=[(34675, "B", len(icc_bytes), icc_bytes, False)],
+    )
+    cfg2 = AppConfig()
+    cfg2.frame.style = "solid"
+    cfg2.frame.color = "#F4F2ED"
+    cfg2.frame.inner_style = "hairline"
+    cfg2.brand.enabled = False
+    cfg2.signature.enabled = False
+    cfg2.export.output_dir = str(tmp_path / "out_tif16")
+    res16 = export_photo(inspect_photo_metadata(src_tif), cfg2, PhotoRenderer(font_manager))
+    assert res16.ok and res16.output is not None
+    out16 = tifffile.imread(str(res16.output))
+    lay16 = compute_frame_margins(750, 500, cfg2.frame)
+    assert np.array_equal(out16[lay16.top : lay16.top + 500, lay16.left : lay16.left + 750, :], arr16)
+
+
+def test_v2_polaroid_wide_chin_layout_and_presets(tmp_path: Path):
+    """Polaroid wide-chin mode produces balanced top/left/right margins + generous bottom chin across all aspect ratios."""
+    cfg = AppConfig()
+    cfg.frame.mode = "polaroid"
+    for w, h in ((3000, 2000), (2000, 3000), (2000, 2000)):
+        lay = compute_frame_margins(w, h, cfg.frame)
+        assert lay.matched_ratio_name == "拍立得宽底"
+        assert lay.left == lay.right == lay.top
+        assert lay.bottom > lay.top * 2.5
+        assert lay.photo_w == w and lay.photo_h == h
+
+    pm = PresetManager(path=tmp_path / "p_v2.json")
+    names = [p.name for p in pm.list_presets()]
+    assert "毛玻璃暗房 · 沉浸光影" in names
+    assert "拍立得宽底 · 叙事胶片" in names

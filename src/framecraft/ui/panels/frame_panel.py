@@ -1,4 +1,4 @@
-"""Frame settings panel: color presets, color picker, adaptive/custom margins, concise dimension readout."""
+"""Frame settings panel (v2.0): solid/frosted-blur styles, inner hairline/shadow, adaptive/polaroid/custom modes."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFormLayout,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
 from framecraft.core.frame_math import compute_frame_margins
 from framecraft.models.config import FRAME_COLOR_PRESETS, FrameConfig
 from framecraft.models.photo_item import PhotoItem
+from framecraft.ui.widgets.acr_slider import AcrSlider
 from framecraft.ui.widgets.color_button import ColorButton
 
 
@@ -53,7 +55,28 @@ class FramePanel(QGroupBox):
         root.setSpacing(8)
         root.setContentsMargins(10, 12, 10, 10)
 
-        # Color presets
+        # Frame background style: Solid color vs Frosted-glass ambient blur
+        style_row = QHBoxLayout()
+        lbl_style = QLabel("画框背景")
+        lbl_style.setObjectName("mutedLabel")
+        self._rb_style_solid = QRadioButton("纯色画框")
+        self._rb_style_blur = QRadioButton("毛玻璃模糊")
+        self._style_group = QButtonGroup(self)
+        self._style_group.addButton(self._rb_style_solid)
+        self._style_group.addButton(self._rb_style_blur)
+        self._rb_style_solid.toggled.connect(self._on_style_changed)
+        style_row.addWidget(lbl_style)
+        style_row.addWidget(self._rb_style_solid)
+        style_row.addWidget(self._rb_style_blur)
+        style_row.addStretch(1)
+        root.addLayout(style_row)
+
+        # Solid color box (presets + custom picker)
+        self._solid_box = QWidget()
+        solid_lay = QVBoxLayout(self._solid_box)
+        solid_lay.setContentsMargins(0, 0, 0, 0)
+        solid_lay.setSpacing(7)
+
         preset_row = QHBoxLayout()
         preset_row.setSpacing(6)
         for label, hex_val in FRAME_COLOR_PRESETS:
@@ -64,9 +87,8 @@ class FramePanel(QGroupBox):
             btn.clicked.connect(lambda _checked=False, h=hex_val: self._apply_preset(h))
             preset_row.addWidget(btn, 1)
             self._preset_buttons.append((hex_val.upper(), btn))
-        root.addLayout(preset_row)
+        solid_lay.addLayout(preset_row)
 
-        # Custom color picker
         color_row = QHBoxLayout()
         lbl_col = QLabel("画框颜色")
         lbl_col.setObjectName("mutedLabel")
@@ -74,22 +96,54 @@ class FramePanel(QGroupBox):
         self._color_btn.color_changed.connect(self._on_color_changed)
         color_row.addWidget(lbl_col)
         color_row.addWidget(self._color_btn, 1)
-        root.addLayout(color_row)
+        solid_lay.addLayout(color_row)
+        root.addWidget(self._solid_box)
 
-        # Adaptive vs Custom mode
+        # Frosted-glass blur controls box
+        self._blur_box = QWidget()
+        blur_form = QFormLayout(self._blur_box)
+        blur_form.setContentsMargins(0, 2, 0, 2)
+        blur_form.setSpacing(6)
+        self._sl_blur_radius = AcrSlider(8.0, 80.0, 32.0, decimals=0, step=1.0, suffix=" px")
+        self._sl_blur_radius.value_changed.connect(self._on_blur_params_changed)
+        self._sl_blur_dim = AcrSlider(-60.0, 40.0, -18.0, decimals=0, step=1.0, suffix="%")
+        self._sl_blur_dim.value_changed.connect(self._on_blur_params_changed)
+        blur_form.addRow("模糊半径", self._sl_blur_radius)
+        blur_form.addRow("背景明暗", self._sl_blur_dim)
+        root.addWidget(self._blur_box)
+
+        # Inner photo edge finish (none / hairline / gallery shadow)
+        inner_row = QHBoxLayout()
+        lbl_inner = QLabel("内框质感")
+        lbl_inner.setObjectName("mutedLabel")
+        self._cb_inner_style = QComboBox()
+        self._cb_inner_style.addItem("无", "none")
+        self._cb_inner_style.addItem("极细内边线", "hairline")
+        self._cb_inner_style.addItem("画廊微投影", "shadow")
+        self._cb_inner_style.currentIndexChanged.connect(self._on_inner_style_changed)
+        inner_row.addWidget(lbl_inner)
+        inner_row.addWidget(self._cb_inner_style, 1)
+        root.addLayout(inner_row)
+
+        # Proportion mode: Adaptive / Polaroid wide-chin / Custom
         mode_row = QHBoxLayout()
         self._rb_adaptive = QRadioButton("自适应比例")
+        self._rb_polaroid = QRadioButton("拍立得宽底")
         self._rb_custom = QRadioButton("自定义边距")
         self._mode_group = QButtonGroup(self)
         self._mode_group.addButton(self._rb_adaptive)
+        self._mode_group.addButton(self._rb_polaroid)
         self._mode_group.addButton(self._rb_custom)
         self._rb_adaptive.toggled.connect(self._on_mode_changed)
+        self._rb_polaroid.toggled.connect(self._on_mode_changed)
+        self._rb_custom.toggled.connect(self._on_mode_changed)
         mode_row.addWidget(self._rb_adaptive)
+        mode_row.addWidget(self._rb_polaroid)
         mode_row.addWidget(self._rb_custom)
         mode_row.addStretch(1)
         root.addLayout(mode_row)
 
-        # Concise adaptive readout pill (full rule table in tooltip)
+        # Concise adaptive / polaroid readout pill
         self._adaptive_box = QWidget()
         ab_lay = QVBoxLayout(self._adaptive_box)
         ab_lay.setContentsMargins(0, 2, 0, 0)
@@ -104,7 +158,7 @@ class FramePanel(QGroupBox):
             "16:9 → 宽 +9% / 高 +16%\n"
             "1:1 → 宽 +8% / 高 +8%\n"
             "21:9 → 宽 +6% / 高 +14%\n"
-            "其他比例按最接近的标准比例自动匹配。"
+            "拍立得宽底：上/左/右 5.5% 短边，底部加厚 18.5% 短边。"
         )
         ab_lay.addWidget(self._ratio_pill)
         root.addWidget(self._adaptive_box)
@@ -181,12 +235,25 @@ class FramePanel(QGroupBox):
         self._cfg = cfg
         self._syncing = True
         self.setChecked(cfg.enabled)
+
+        is_blur = cfg.style == "blur"
+        self._rb_style_solid.setChecked(not is_blur)
+        self._rb_style_blur.setChecked(is_blur)
+        self._solid_box.setVisible(not is_blur)
+        self._blur_box.setVisible(is_blur)
+
         self._color_btn.set_color(cfg.color, emit_signal=False)
         self._update_preset_highlight(cfg.color)
+        self._sl_blur_radius.set_value(cfg.blur_radius)
+        self._sl_blur_dim.set_value(cfg.blur_dim_pct)
+
+        inner_idx = self._cb_inner_style.findData(cfg.inner_style)
+        self._cb_inner_style.setCurrentIndex(max(0, inner_idx))
 
         self._rb_adaptive.setChecked(cfg.mode == "adaptive")
+        self._rb_polaroid.setChecked(cfg.mode == "polaroid")
         self._rb_custom.setChecked(cfg.mode == "custom")
-        self._adaptive_box.setVisible(cfg.mode == "adaptive")
+        self._adaptive_box.setVisible(cfg.mode in ("adaptive", "polaroid"))
         self._custom_box.setVisible(cfg.mode == "custom")
 
         idx = self._unit_combo.findData(cfg.custom_unit)
@@ -238,6 +305,28 @@ class FramePanel(QGroupBox):
         self.update_photo_readout(self._current_photo)
         self.config_changed.emit()
 
+    def _on_style_changed(self) -> None:
+        if self._syncing:
+            return
+        is_blur = self._rb_style_blur.isChecked()
+        self._cfg.style = "blur" if is_blur else "solid"
+        self._solid_box.setVisible(not is_blur)
+        self._blur_box.setVisible(is_blur)
+        self.config_changed.emit()
+
+    def _on_blur_params_changed(self) -> None:
+        if self._syncing:
+            return
+        self._cfg.blur_radius = self._sl_blur_radius.value()
+        self._cfg.blur_dim_pct = self._sl_blur_dim.value()
+        self.config_changed.emit()
+
+    def _on_inner_style_changed(self) -> None:
+        if self._syncing:
+            return
+        self._cfg.inner_style = self._cb_inner_style.currentData() or "none"
+        self.config_changed.emit()
+
     def _apply_preset(self, hex_val: str) -> None:
         self._cfg.color = hex_val.upper()
         self._color_btn.set_color(hex_val, emit_signal=False)
@@ -254,9 +343,14 @@ class FramePanel(QGroupBox):
     def _on_mode_changed(self) -> None:
         if self._syncing:
             return
-        mode = "adaptive" if self._rb_adaptive.isChecked() else "custom"
+        if self._rb_adaptive.isChecked():
+            mode = "adaptive"
+        elif self._rb_polaroid.isChecked():
+            mode = "polaroid"
+        else:
+            mode = "custom"
         self._cfg.mode = mode
-        self._adaptive_box.setVisible(mode == "adaptive")
+        self._adaptive_box.setVisible(mode in ("adaptive", "polaroid"))
         self._custom_box.setVisible(mode == "custom")
         self.update_photo_readout(self._current_photo)
         self.config_changed.emit()

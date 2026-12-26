@@ -10,8 +10,8 @@ from typing import Any
 
 import numpy as np
 import tifffile
-from PIL import Image, ImageOps
-from PySide6.QtCore import QRectF, Qt
+from PIL import Image, ImageFilter, ImageOps
+from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
@@ -33,8 +33,12 @@ from framecraft.core.exif_reader import (
 )
 from framecraft.core.font_manager import FontManager
 from framecraft.core.frame_math import FrameLayout, compute_frame_margins, match_standard_ratio
-from framecraft.core.logo_manager import resolve_brand_logo
-from framecraft.models.config import AppConfig
+from framecraft.core.logo_manager import (
+    get_dark_adapted_svg_bytes,
+    is_dark_hex_color,
+    resolve_brand_logo,
+)
+from framecraft.models.config import AppConfig, FrameConfig
 from framecraft.models.photo_item import PhotoItem
 
 
@@ -116,11 +120,25 @@ def _make_hq_font(
 _SVG_RENDERER_CACHE: dict[str, QSvgRenderer] = {}
 
 
-def _get_cached_svg_renderer(svg_path: Path) -> QSvgRenderer | None:
-    key = str(svg_path.resolve()).lower()
+def is_frame_dark(frame_cfg: FrameConfig) -> bool:
+    """Return True when the frame background is perceptually dark (solid dark or darkened blur)."""
+    if frame_cfg.style == "blur":
+        return frame_cfg.blur_dim_pct <= -5.0
+    return is_dark_hex_color(frame_cfg.color)
+
+
+def _get_cached_svg_renderer(svg_path: Path, dark_bg: bool = False) -> QSvgRenderer | None:
+    key = f"{svg_path.resolve()}::{'dark' if dark_bg else 'light'}".lower()
     cached = _SVG_RENDERER_CACHE.get(key)
     if cached is not None and cached.isValid():
         return cached
+    if dark_bg:
+        adapted = get_dark_adapted_svg_bytes(svg_path)
+        if adapted is not None:
+            renderer = QSvgRenderer(QByteArray(adapted))
+            if renderer.isValid():
+                _SVG_RENDERER_CACHE[key] = renderer
+                return renderer
     renderer = QSvgRenderer(str(svg_path))
     if not renderer.isValid():
         return None
@@ -146,8 +164,9 @@ def _render_svg_qimage(
     target_h: int,
     color: QColor | None,
     opacity: float,
+    dark_bg: bool = False,
 ) -> QImage | None:
-    renderer = _get_cached_svg_renderer(svg_path)
+    renderer = _get_cached_svg_renderer(svg_path, dark_bg=dark_bg)
     if renderer is None:
         return None
     w = max(1, target_w)
@@ -372,14 +391,211 @@ def _paste_stamps_on_8bit(
             canvas.paste(comp.convert("RGB"), (x0, y0))
 
 
+def build_blur_background_pil(
+    src_img: Image.Image,
+    canvas_w: int,
+    canvas_h: int,
+    blur_radius: float = 32.0,
+    dim_pct: float = -18.0,
+) -> Image.Image:
+    """Fast, silky ambient frosted-glass background (aspect-fill + Gaussian blur + dim/brighten)."""
+    rgb = src_img.convert("RGB") if src_img.mode != "RGB" else src_img
+    sw, sh = rgb.size
+    target_aspect = canvas_w / max(1, canvas_h)
+    src_aspect = sw / max(1, sh)
+    if src_aspect > target_aspect:
+        crop_w = max(1, int(round(sh * target_aspect)))
+        x0 = (sw - crop_w) // 2
+        cropped = rgb.crop((x0, 0, x0 + crop_w, sh))
+    else:
+        crop_h = max(1, int(round(sw / target_aspect)))
+        y0 = (sh - crop_h) // 2
+        cropped = rgb.crop((0, y0, sw, y0 + crop_h))
+
+    proxy_max = 360
+    scale = min(1.0, proxy_max / float(max(canvas_w, canvas_h)))
+    pw = max(16, int(round(canvas_w * scale)))
+    ph = max(16, int(round(canvas_h * scale)))
+    proxy = cropped.resize((pw, ph), Image.Resampling.BILINEAR)
+    eff_r = max(1.5, float(blur_radius) * 0.45)
+    proxy = proxy.filter(ImageFilter.GaussianBlur(radius=eff_r))
+
+    if abs(dim_pct) > 0.5:
+        factor = min(0.85, abs(dim_pct) / 100.0)
+        tint_rgb = (0, 0, 0) if dim_pct < 0 else (248, 246, 242)
+        tint_layer = Image.new("RGB", (pw, ph), tint_rgb)
+        proxy = Image.blend(proxy, tint_layer, factor)
+
+    return proxy.resize((canvas_w, canvas_h), Image.Resampling.BICUBIC)
+
+
+def build_blur_background_qpixmap(
+    base_pm: QPixmap,
+    canvas_w: int,
+    canvas_h: int,
+    blur_radius: float = 32.0,
+    dim_pct: float = -18.0,
+) -> QPixmap:
+    """Fast (~3 ms) preview-resolution blurred background QPixmap matching export look."""
+    if base_pm.isNull() or canvas_w <= 0 or canvas_h <= 0:
+        return QPixmap()
+    small = base_pm.scaled(
+        280,
+        280,
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.FastTransformation,
+    ).toImage().convertToFormat(QImage.Format.Format_RGB888)
+    w, h = small.width(), small.height()
+    bpl = small.bytesPerLine()
+    raw = bytes(small.constBits())
+    arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, bpl))[:, : w * 3].reshape((h, w, 3)).copy()
+    pil_src = Image.fromarray(arr, mode="RGB")
+    # Build preview proxy at max 480px (PreviewCanvas draws smoothly scaled to canvas_rect)
+    p_scale = min(1.0, 480.0 / float(max(canvas_w, canvas_h)))
+    tw = max(16, int(round(canvas_w * p_scale)))
+    th = max(16, int(round(canvas_h * p_scale)))
+    blurred = build_blur_background_pil(pil_src, tw, th, blur_radius=blur_radius, dim_pct=dim_pct)
+    b_raw = blurred.tobytes("raw", "RGB")
+    qimg = QImage(b_raw, blurred.width, blurred.height, blurred.width * 3, QImage.Format.Format_RGB888)
+    return QPixmap.fromImage(qimg)
+
+
+def _apply_inner_style_8bit(
+    canvas: Image.Image,
+    layout: FrameLayout,
+    frame_cfg: FrameConfig,
+) -> None:
+    """Apply subtle hairline or gallery drop-shadow STRICTLY outside original photo pixels."""
+    style = getattr(frame_cfg, "inner_style", "none")
+    if style == "none" or (layout.left == 0 and layout.right == 0 and layout.top == 0 and layout.bottom == 0):
+        return
+
+    cw, ch = canvas.size
+    pw, ph = layout.photo_w, layout.photo_h
+    short_side = max(1, min(pw, ph))
+
+    if style == "hairline":
+        bw = max(1, int(round(short_side * 0.0012)))
+        dark = is_frame_dark(frame_cfg)
+        line_rgb = np.array([255.0, 255.0, 255.0] if dark else [0.0, 0.0, 0.0], dtype=np.float32)
+        alpha = 0.22 if dark else 0.18
+        x0 = max(0, layout.left - bw)
+        y0 = max(0, layout.top - bw)
+        x1 = min(cw, layout.left + pw + bw)
+        y1 = min(ch, layout.top + ph + bw)
+        strips = [
+            (x0, y0, x1, layout.top),                 # top border
+            (x0, layout.top + ph, x1, y1),            # bottom border
+            (x0, layout.top, layout.left, layout.top + ph),   # left border
+            (layout.left + pw, layout.top, x1, layout.top + ph),  # right border
+        ]
+        for sx0, sy0, sx1, sy1 in strips:
+            if sx1 <= sx0 or sy1 <= sy0:
+                continue
+            roi = np.asarray(canvas.crop((sx0, sy0, sx1, sy1)), dtype=np.float32)
+            roi[..., :3] = roi[..., :3] * (1.0 - alpha) + line_rgb * alpha
+            canvas.paste(Image.fromarray(np.clip(np.round(roi), 0, 255).astype(np.uint8), mode=canvas.mode), (sx0, sy0))
+        return
+
+    if style == "shadow":
+        proxy_scale = min(1.0, 420.0 / float(max(cw, ch)))
+        mw = max(16, int(round(cw * proxy_scale)))
+        mh = max(16, int(round(ch * proxy_scale)))
+        mask = Image.new("L", (mw, mh), 0)
+        rad = max(2.0, min(mw, mh) * 0.018)
+        dy = max(1, int(round(rad * 0.42)))
+        rx0 = int(round(layout.left * proxy_scale))
+        ry0 = int(round(layout.top * proxy_scale)) + dy
+        rx1 = int(round((layout.left + pw) * proxy_scale))
+        ry1 = int(round((layout.top + ph) * proxy_scale)) + dy
+        mask.paste(255, (max(0, rx0), max(0, ry0), min(mw, rx1), min(mh, ry1)))
+        mask = mask.filter(ImageFilter.GaussianBlur(radius=rad))
+        full_mask = mask.resize((cw, ch), Image.Resampling.BILINEAR)
+        strength = 0.46 if frame_cfg.style == "blur" else 0.28
+        lut = [int(round(v * strength)) for v in range(256)]
+        alpha_mask = full_mask.point(lut)
+        fill_col = (0, 0, 0, 255) if canvas.mode == "RGBA" else (0, 0, 0)
+        canvas.paste(fill_col, (0, 0, cw, ch), alpha_mask)
+
+
+def _apply_inner_style_16bit(
+    canvas: np.ndarray,
+    layout: FrameLayout,
+    frame_cfg: FrameConfig,
+) -> None:
+    """Apply subtle hairline or gallery drop-shadow on 16-bit canvas strictly BEFORE pasting photo."""
+    style = getattr(frame_cfg, "inner_style", "none")
+    if style == "none" or (layout.left == 0 and layout.right == 0 and layout.top == 0 and layout.bottom == 0):
+        return
+
+    ch, cw = canvas.shape[:2]
+    pw, ph = layout.photo_w, layout.photo_h
+    short_side = max(1, min(pw, ph))
+
+    if style == "hairline":
+        bw = max(1, int(round(short_side * 0.0012)))
+        dark = is_frame_dark(frame_cfg)
+        line_val = 65535.0 if dark else 0.0
+        alpha = 0.22 if dark else 0.18
+        x0 = max(0, layout.left - bw)
+        y0 = max(0, layout.top - bw)
+        x1 = min(cw, layout.left + pw + bw)
+        y1 = min(ch, layout.top + ph + bw)
+        strips = [
+            (x0, y0, x1, layout.top),
+            (x0, layout.top + ph, x1, y1),
+            (x0, layout.top, layout.left, layout.top + ph),
+            (layout.left + pw, layout.top, x1, layout.top + ph),
+        ]
+        for sx0, sy0, sx1, sy1 in strips:
+            if sx1 <= sx0 or sy1 <= sy0:
+                continue
+            roi = canvas[sy0:sy1, sx0:sx1, :3].astype(np.float32)
+            roi = roi * (1.0 - alpha) + line_val * alpha
+            canvas[sy0:sy1, sx0:sx1, :3] = np.clip(np.round(roi), 0, 65535).astype(np.uint16)
+        return
+
+    if style == "shadow":
+        proxy_scale = min(1.0, 420.0 / float(max(cw, ch)))
+        mw = max(16, int(round(cw * proxy_scale)))
+        mh = max(16, int(round(ch * proxy_scale)))
+        mask = Image.new("L", (mw, mh), 0)
+        rad = max(2.0, min(mw, mh) * 0.018)
+        dy = max(1, int(round(rad * 0.42)))
+        rx0 = int(round(layout.left * proxy_scale))
+        ry0 = int(round(layout.top * proxy_scale)) + dy
+        rx1 = int(round((layout.left + pw) * proxy_scale))
+        ry1 = int(round((layout.top + ph) * proxy_scale)) + dy
+        mask.paste(255, (max(0, rx0), max(0, ry0), min(mw, rx1), min(mh, ry1)))
+        mask = mask.filter(ImageFilter.GaussianBlur(radius=rad))
+        full_mask = mask.resize((cw, ch), Image.Resampling.BILINEAR)
+        strength = 0.46 if frame_cfg.style == "blur" else 0.28
+        m_arr = (np.asarray(full_mask, dtype=np.float32) / 255.0) * strength
+        c_f = canvas[..., :3].astype(np.float32)
+        c_f *= 1.0 - m_arr[..., None]
+        canvas[..., :3] = np.clip(np.round(c_f), 0, 65535).astype(np.uint16)
+
+
 def compose_preview_with_stamps(
     base_img: Image.Image,
     layout: FrameLayout,
     frame_color: str,
     stamps: list[WatermarkStamp],
+    frame_cfg: FrameConfig | None = None,
 ) -> Image.Image:
-    frame_rgb = parse_hex_color(frame_color, (244, 242, 237))
-    canvas = Image.new("RGB", (layout.canvas_w, layout.canvas_h), frame_rgb)
+    if frame_cfg is not None and frame_cfg.style == "blur" and frame_cfg.enabled:
+        canvas = build_blur_background_pil(
+            base_img,
+            layout.canvas_w,
+            layout.canvas_h,
+            blur_radius=frame_cfg.blur_radius,
+            dim_pct=frame_cfg.blur_dim_pct,
+        )
+    else:
+        frame_rgb = parse_hex_color(frame_color, (244, 242, 237))
+        canvas = Image.new("RGB", (layout.canvas_w, layout.canvas_h), frame_rgb)
+    if frame_cfg is not None:
+        _apply_inner_style_8bit(canvas, layout, frame_cfg)
     canvas.paste(base_img, (layout.left, layout.top))
     _paste_stamps_on_8bit(canvas, stamps, use_icc=None, is_rgba=False)
     return canvas
@@ -399,16 +615,27 @@ def compose_full_resolution_with_stamps(
     actual_layout = compute_frame_margins(src_img.width, src_img.height, config.frame)
     use_icc = icc_bytes if config.export.preserve_icc else None
 
-    frame_srgb = parse_hex_color(config.frame.color, (244, 242, 237))
-    frame_native = convert_srgb_rgb_to_icc(frame_srgb, use_icc)
-
     is_rgba = src_img.mode == "RGBA"
-    if is_rgba:
-        canvas = Image.new("RGBA", (actual_layout.canvas_w, actual_layout.canvas_h), (*frame_native, 255))
-        canvas.paste(src_img, (actual_layout.left, actual_layout.top))
+    if config.frame.enabled and config.frame.style == "blur":
+        bg = build_blur_background_pil(
+            src_img,
+            actual_layout.canvas_w,
+            actual_layout.canvas_h,
+            blur_radius=config.frame.blur_radius,
+            dim_pct=config.frame.blur_dim_pct,
+        )
+        canvas = bg.convert("RGBA") if is_rgba else bg
     else:
-        canvas = Image.new("RGB", (actual_layout.canvas_w, actual_layout.canvas_h), frame_native)
-        canvas.paste(src_img, (actual_layout.left, actual_layout.top))
+        frame_srgb = parse_hex_color(config.frame.color, (244, 242, 237))
+        frame_native = convert_srgb_rgb_to_icc(frame_srgb, use_icc)
+        if is_rgba:
+            canvas = Image.new("RGBA", (actual_layout.canvas_w, actual_layout.canvas_h), (*frame_native, 255))
+        else:
+            canvas = Image.new("RGB", (actual_layout.canvas_w, actual_layout.canvas_h), frame_native)
+
+    # Apply inner hairline / gallery shadow BEFORE pasting untouched full-res photo pixels!
+    _apply_inner_style_8bit(canvas, actual_layout, config.frame)
+    canvas.paste(src_img, (actual_layout.left, actual_layout.top))
 
     _paste_stamps_on_8bit(canvas, stamps, use_icc=use_icc, is_rgba=is_rgba)
 
@@ -439,22 +666,45 @@ def _compose_full_16bit_tiff_with_stamps(
     is_rgba = channels == 4
 
     actual_layout = compute_frame_margins(w, h, config.frame)
-    frame_srgb = parse_hex_color(config.frame.color, (244, 242, 237))
-    frame_native = convert_srgb_rgb_to_icc(frame_srgb, use_icc)
-    bg_u16 = rgb_tuple_to_uint16(frame_native)
+    if config.frame.enabled and config.frame.style == "blur":
+        step = max(1, max(h, w) // 480)
+        sub8 = np.clip(np.round(arr[::step, ::step, :3].astype(np.float32) / 257.0), 0, 255).astype(np.uint8)
+        bg8 = build_blur_background_pil(
+            Image.fromarray(sub8, mode="RGB"),
+            actual_layout.canvas_w,
+            actual_layout.canvas_h,
+            blur_radius=config.frame.blur_radius,
+            dim_pct=config.frame.blur_dim_pct,
+        )
+        bg16 = (np.asarray(bg8, dtype=np.uint16) * 257)
+        if is_rgba:
+            canvas = np.empty((actual_layout.canvas_h, actual_layout.canvas_w, 4), dtype=np.uint16)
+            canvas[..., :3] = bg16
+            canvas[..., 3] = 65535
+        else:
+            canvas = bg16
+    else:
+        frame_srgb = parse_hex_color(config.frame.color, (244, 242, 237))
+        frame_native = convert_srgb_rgb_to_icc(frame_srgb, use_icc)
+        bg_u16 = rgb_tuple_to_uint16(frame_native)
+        if is_rgba:
+            canvas = np.empty((actual_layout.canvas_h, actual_layout.canvas_w, 4), dtype=np.uint16)
+            canvas[..., :3] = bg_u16
+            canvas[..., 3] = 65535
+        else:
+            canvas = np.empty((actual_layout.canvas_h, actual_layout.canvas_w, 3), dtype=np.uint16)
+            canvas[...] = bg_u16
+
+    # Apply inner hairline / gallery shadow BEFORE copying untouched 16-bit original pixels!
+    _apply_inner_style_16bit(canvas, actual_layout, config.frame)
 
     if is_rgba:
-        canvas = np.empty((actual_layout.canvas_h, actual_layout.canvas_w, 4), dtype=np.uint16)
-        canvas[..., :3] = bg_u16
-        canvas[..., 3] = 65535
         canvas[
             actual_layout.top : actual_layout.top + h,
             actual_layout.left : actual_layout.left + w,
             :,
         ] = arr
     else:
-        canvas = np.empty((actual_layout.canvas_h, actual_layout.canvas_w, 3), dtype=np.uint16)
-        canvas[...] = bg_u16
         canvas[
             actual_layout.top : actual_layout.top + h,
             actual_layout.left : actual_layout.left + w,
@@ -705,6 +955,7 @@ class PhotoRenderer:
                 max(1, int(round(item.height * ss))),
                 tint_color,
                 opacity,
+                dark_bg=bool(item.payload.get("dark_bg", False)),
             )
             if raw_svg is None:
                 return None, target_w, target_h, pad
@@ -801,8 +1052,9 @@ class PhotoRenderer:
             entry = resolve_brand_logo(brand_key, logo_choice)
             if entry is not None:
                 should_tint = not (config.brand.preserve_logo_color and entry.is_multicolor)
+                dark_bg = (not should_tint) and is_frame_dark(config.frame)
                 if entry.path.suffix.lower() == ".svg":
-                    renderer = _get_cached_svg_renderer(entry.path)
+                    renderer = _get_cached_svg_renderer(entry.path, dark_bg=dark_bg)
                     if renderer is not None:
                         ds = renderer.defaultSize()
                         aspect = (ds.width() / ds.height()) if ds.height() > 0 else 3.0
@@ -817,6 +1069,7 @@ class PhotoRenderer:
                                 "color": config.brand.color,
                                 "opacity": config.brand.opacity,
                                 "tint": should_tint,
+                                "dark_bg": dark_bg,
                                 "ox_pct": config.brand.offset_x_pct,
                                 "oy_pct": config.brand.offset_y_pct,
                             },
@@ -928,7 +1181,10 @@ class PhotoRenderer:
         base_img, _ = self._get_preview_base(photo, max_edge)
         layout = compute_frame_margins(base_img.width, base_img.height, config.frame)
         stamps = self.render_watermark_stamps(photo, layout, config)
-        return compose_preview_with_stamps(base_img, layout, config.frame.color, stamps), layout
+        return (
+            compose_preview_with_stamps(base_img, layout, config.frame.color, stamps, frame_cfg=config.frame),
+            layout,
+        )
 
     def render_full_resolution(
         self,
