@@ -1,9 +1,10 @@
-"""Photo item and EXIF metadata models."""
+"""Photo item and EXIF metadata models (with per-photo independent override & selective export)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 @dataclass
@@ -33,6 +34,12 @@ class PhotoItem:
     bit_depth: int = 8
     manual_brand_override: str = ""
     manual_exif_override: str = ""
+    export_selected: bool = True
+    override_config: dict[str, Any] | None = None
+
+    @property
+    def has_override(self) -> bool:
+        return self.override_config is not None
 
     @property
     def display_name(self) -> str:

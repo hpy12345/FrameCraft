@@ -1,4 +1,4 @@
-"""Main desktop window: unified single-worker ImageService, pure QWidget canvas, zero-lag photo switching."""
+"""Main desktop window: 3-tab pro darkroom inspector, per-photo independent editing, selective checkbox export."""
 
 from __future__ import annotations
 
@@ -10,14 +10,19 @@ from pathlib import Path
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFileDialog,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -32,7 +37,11 @@ from framecraft.core.renderer import (
     build_blur_background_qpixmap,
     is_frame_dark,
 )
-from framecraft.models.config import AppConfig
+from framecraft.models.config import (
+    AppConfig,
+    extract_visual_dict,
+    resolve_photo_config,
+)
 from framecraft.models.photo_item import PhotoItem
 from framecraft.models.presets import PresetManager, StylePreset
 from framecraft.paths import get_app_icon_path
@@ -54,17 +63,42 @@ def _preview_target_size(photo: PhotoItem, max_edge: int = PREVIEW_MAX_EDGE) -> 
     return max(1, round(w * scale)), max(1, round(h * scale))
 
 
+def _wrap_tab_scroll(widget: QWidget) -> QScrollArea:
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    container = QWidget()
+    lay = QVBoxLayout(container)
+    lay.setContentsMargins(6, 8, 6, 12)
+    lay.setSpacing(8)
+    lay.addWidget(widget)
+    lay.addStretch(1)
+    scroll.setWidget(container)
+    return scroll
+
+
 class MainWindow(QMainWindow):
-    def __init__(self, font_manager: FontManager, config: AppConfig) -> None:
+    def __init__(
+        self,
+        font_manager: FontManager,
+        config: AppConfig,
+        *,
+        persist_settings: bool = True,
+    ) -> None:
         super().__init__()
         self._fm = font_manager
-        self._cfg = config
+        self._global_cfg = config
+        self._active_cfg = config
+        self._cfg = config  # Backwards-compatible alias pointing to active config
         self._preset_mgr = PresetManager()
         self._renderer = PhotoRenderer(font_manager)
         self._photos: list[PhotoItem] = []
         self._current_index: int = -1
         self._skip_close_confirm: bool = False
+        self._persist_settings_on_close: bool = persist_settings
         self._closing: bool = False
+        self._scope_syncing: bool = False
 
         # Generous 24-photo main-thread QPixmap LRU cache + single-entry blur bg cache
         self._pixmap_cache: OrderedDict[str, QPixmap] = OrderedDict()
@@ -79,7 +113,7 @@ class MainWindow(QMainWindow):
         self._pending_reset_fit = False
         self._pending_load_photo: PhotoItem | None = None
 
-        self._ensure_default_fonts()
+        self._ensure_default_fonts(self._global_cfg)
         self._initial_default_sig_font = self._fm.get_default_signature_font()
 
         self.setWindowTitle(f"{__app_name__} · {__app_name_en__} v{__version__}")
@@ -87,7 +121,7 @@ class MainWindow(QMainWindow):
         if icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(1460, 890)
-        self.setMinimumSize(1100, 680)
+        self.setMinimumSize(1120, 680)
 
         # Ultra-responsive 8ms coalescer for 120-FPS slider dragging
         self._overlay_timer = QTimer(self)
@@ -111,14 +145,15 @@ class MainWindow(QMainWindow):
         self._build_body()
         self._build_statusbar()
         self._build_shortcuts()
+        self._sync_scope_ui()
 
-    def _ensure_default_fonts(self) -> None:
-        if not self._cfg.signature.font_family:
-            self._cfg.signature.font_family = self._fm.get_default_signature_font()
-        if not self._cfg.exif.font_family:
-            self._cfg.exif.font_family = self._fm.get_default_exif_font()
-        if not self._cfg.brand.font_family:
-            self._cfg.brand.font_family = self._fm.get_default_exif_font()
+    def _ensure_default_fonts(self, cfg: AppConfig) -> None:
+        if not cfg.signature.font_family:
+            cfg.signature.font_family = self._fm.get_default_signature_font()
+        if not cfg.exif.font_family:
+            cfg.exif.font_family = self._fm.get_default_exif_font()
+        if not cfg.brand.font_family:
+            cfg.brand.font_family = self._fm.get_default_exif_font()
 
     def _build_toolbar(self) -> None:
         tb = QToolBar("主工具栏")
@@ -145,9 +180,9 @@ class MainWindow(QMainWindow):
         btn_reset.setObjectName("subtleButton")
         btn_reset.clicked.connect(self._reset_defaults)
 
-        btn_export = QPushButton("开始批量导出")
-        btn_export.setObjectName("primaryButton")
-        btn_export.clicked.connect(self._start_batch_export)
+        self._btn_toolbar_export = QPushButton("开始批量导出")
+        self._btn_toolbar_export.setObjectName("primaryButton")
+        self._btn_toolbar_export.clicked.connect(self._start_batch_export)
 
         tb.addWidget(btn_add_files)
         tb.addWidget(btn_add_dir)
@@ -162,74 +197,120 @@ class MainWindow(QMainWindow):
         tb.addWidget(spacer)
 
         tb.addWidget(btn_reset)
-        tb.addWidget(btn_export)
+        tb.addWidget(self._btn_toolbar_export)
+
+    def _build_scope_bar(self) -> QFrame:
+        card = QFrame()
+        card.setStyleSheet(
+            "QFrame { background-color:#1D1D23; border:1px solid #2A2A34; border-radius:9px; }"
+            "QLabel { border:none; background:transparent; }"
+            "QRadioButton { border:none; background:transparent; }"
+        )
+        lay = QHBoxLayout(card)
+        lay.setContentsMargins(10, 7, 10, 7)
+        lay.setSpacing(8)
+
+        lbl = QLabel("编辑范围")
+        lbl.setObjectName("mutedLabel")
+
+        self._rb_scope_global = QRadioButton("全局同步")
+        self._rb_scope_single = QRadioButton("仅当前照片")
+        self._scope_group = QButtonGroup(self)
+        self._scope_group.addButton(self._rb_scope_global)
+        self._scope_group.addButton(self._rb_scope_single)
+        self._rb_scope_global.setChecked(True)
+        self._rb_scope_global.toggled.connect(self._on_scope_toggled)
+
+        self._btn_revert_global = QPushButton("恢复全局")
+        self._btn_revert_global.setObjectName("compactButton")
+        self._btn_revert_global.setToolTip("清除当前照片的独立参数，恢复使用全局设置")
+        self._btn_revert_global.clicked.connect(self._revert_current_photo_to_global)
+        self._btn_revert_global.setEnabled(False)
+
+        lay.addWidget(lbl)
+        lay.addWidget(self._rb_scope_global)
+        lay.addWidget(self._rb_scope_single)
+        lay.addStretch(1)
+        lay.addWidget(self._btn_revert_global)
+        self._scope_card = card
+        return card
 
     def _build_body(self) -> None:
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
 
+        # Left filmstrip column
         self._photo_list = PhotoListPanel(image_service=self._image_service)
-        self._photo_list.setMinimumWidth(240)
-        self._photo_list.setMaximumWidth(320)
+        self._photo_list.setMinimumWidth(256)
+        self._photo_list.setMaximumWidth(332)
         self._photo_list.photo_selected.connect(lambda row: self._select_photo(row, reset_fit=True))
         self._photo_list.files_dropped.connect(self._add_paths)
         self._photo_list.remove_requested.connect(self._remove_photo)
+        self._photo_list.remove_checked_requested.connect(self._remove_checked_photos)
         self._photo_list.clear_requested.connect(self._clear_photos)
+        self._photo_list.export_selection_changed.connect(self._on_export_selection_changed)
 
+        # Center darkroom canvas
         self._canvas = PreviewCanvas()
         self._canvas.files_dropped.connect(self._add_paths)
         self._canvas.zoom_changed.connect(self._on_zoom_changed)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(392)
-        scroll.setMaximumWidth(480)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Right pro darkroom inspector (fixed scope + preset header, 3 clean tabs below)
+        right_panel = QWidget()
+        right_panel.setMinimumWidth(404)
+        right_panel.setMaximumWidth(476)
+        right_panel.setStyleSheet("QWidget#inspectorRoot { background-color:#16161B; }")
+        right_panel.setObjectName("inspectorRoot")
+        right_lay = QVBoxLayout(right_panel)
+        right_lay.setContentsMargins(10, 8, 10, 10)
+        right_lay.setSpacing(8)
 
-        panel_container = QWidget()
-        panel_lay = QVBoxLayout(panel_container)
-        panel_lay.setContentsMargins(10, 8, 10, 16)
-        panel_lay.setSpacing(10)
+        right_lay.addWidget(self._build_scope_bar())
 
-        self._preset_bar = StylePresetBar(self._preset_mgr, self._cfg)
+        self._preset_bar = StylePresetBar(self._preset_mgr, self._active_cfg)
         self._preset_bar.preset_applied.connect(self._apply_preset)
         self._preset_bar.status_message.connect(self._show_status_toast)
+        right_lay.addWidget(self._preset_bar)
 
-        self._frame_panel = FramePanel(self._cfg.frame)
+        self._frame_panel = FramePanel(self._active_cfg.frame)
         self._frame_panel.config_changed.connect(self._on_config_changed)
 
-        self._watermark_panel = WatermarkPanel(self._cfg, self._fm)
+        self._watermark_panel = WatermarkPanel(self._active_cfg, self._fm)
         self._watermark_panel.config_changed.connect(self._on_config_changed)
 
-        self._export_panel = ExportPanel(self._cfg.export)
-        self._export_panel.config_changed.connect(self._on_config_changed)
+        self._export_panel = ExportPanel(self._global_cfg.export)
+        self._export_panel.config_changed.connect(self._on_export_config_changed)
         self._export_panel.export_clicked.connect(self._start_batch_export)
 
-        panel_lay.addWidget(self._preset_bar)
-        panel_lay.addWidget(self._frame_panel)
-        panel_lay.addWidget(self._watermark_panel)
-        panel_lay.addWidget(self._export_panel)
-        panel_lay.addStretch(1)
+        self._inspector_tabs = QTabWidget()
+        self._inspector_tabs.addTab(_wrap_tab_scroll(self._frame_panel), "画框")
+        self._inspector_tabs.addTab(_wrap_tab_scroll(self._watermark_panel), "水印")
+        self._inspector_tabs.addTab(_wrap_tab_scroll(self._export_panel), "导出")
+        self._inspector_tabs.setCurrentIndex(0)
+        right_lay.addWidget(self._inspector_tabs, 1)
 
-        self._wheel_guard = install_wheel_guard(panel_container)
-        scroll.setWidget(panel_container)
+        self._wheel_guard = install_wheel_guard(right_panel)
 
         splitter.addWidget(self._photo_list)
         splitter.addWidget(self._canvas)
-        splitter.addWidget(scroll)
+        splitter.addWidget(right_panel)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
-        splitter.setSizes([258, 782, 420])
+        splitter.setSizes([272, 764, 424])
 
         self.setCentralWidget(splitter)
 
     def _build_statusbar(self) -> None:
         sb = self.statusBar()
         self._status_photo = QLabel("就绪 · 拖拽照片即可开始")
-        self._status_font = QLabel(f"签名字体：{self._cfg.signature.font_family}")
+        self._status_scope = QLabel("全局模式")
+        self._status_scope.setStyleSheet("color:#9A9AA6;")
+        self._status_font = QLabel(f"签名字体：{self._active_cfg.signature.font_family}")
         self._status_zoom = QLabel("100%")
         sb.addWidget(self._status_photo, 1)
+        sb.addPermanentWidget(self._status_scope)
+        sb.addPermanentWidget(QLabel("  |  "))
         sb.addPermanentWidget(self._status_font)
         sb.addPermanentWidget(QLabel("  |  "))
         sb.addPermanentWidget(self._status_zoom)
@@ -242,6 +323,92 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Down), self, activated=lambda: self._step_photo(1))
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=lambda: self._step_photo(-1))
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=lambda: self._step_photo(1))
+
+    def _current_photo(self) -> PhotoItem | None:
+        if 0 <= self._current_index < len(self._photos):
+            return self._photos[self._current_index]
+        return None
+
+    def _bind_active_config(self, cfg: AppConfig) -> None:
+        self._ensure_default_fonts(cfg)
+        self._active_cfg = cfg
+        self._cfg = cfg
+        self._preset_bar.set_config(cfg)
+        self._frame_panel.sync_from_config(cfg.frame)
+        self._watermark_panel.sync_from_config(cfg)
+        self._status_font.setText(f"签名字体：{cfg.signature.font_family}")
+
+    def _sync_scope_ui(self) -> None:
+        photo = self._current_photo()
+        has_photo = photo is not None
+        is_single = bool(photo is not None and photo.has_override)
+
+        self._scope_syncing = True
+        self._rb_scope_single.setEnabled(has_photo)
+        self._rb_scope_single.setChecked(is_single)
+        self._rb_scope_global.setChecked(not is_single)
+        self._btn_revert_global.setEnabled(is_single)
+        self._scope_syncing = False
+
+        if is_single:
+            self._scope_card.setStyleSheet(
+                "QFrame { background-color:#262118; border:1px solid #8A6B3A; border-radius:9px; }"
+                "QLabel { border:none; background:transparent; color:#F2D49E; }"
+                "QRadioButton { border:none; background:transparent; }"
+            )
+            self._status_scope.setText("● 独立微调中")
+            self._status_scope.setStyleSheet("color:#E3B874; font-weight:600;")
+        else:
+            self._scope_card.setStyleSheet(
+                "QFrame { background-color:#1D1D23; border:1px solid #2A2A34; border-radius:9px; }"
+                "QLabel { border:none; background:transparent; }"
+                "QRadioButton { border:none; background:transparent; }"
+            )
+            self._status_scope.setText("全局模式")
+            self._status_scope.setStyleSheet("color:#9A9AA6;")
+
+    def _on_scope_toggled(self) -> None:
+        if self._scope_syncing:
+            return
+        photo = self._current_photo()
+        if photo is None:
+            self._sync_scope_ui()
+            return
+
+        if self._rb_scope_single.isChecked():
+            if not photo.has_override:
+                photo.override_config = extract_visual_dict(self._global_cfg)
+            ov_cfg = resolve_photo_config(photo, self._global_cfg)
+            self._bind_active_config(ov_cfg)
+            self._photo_list.refresh_row(self._current_index)
+            self._sync_scope_ui()
+            self._show_status_toast(f"已开启独立微调：{photo.display_name}")
+        else:
+            self._revert_current_photo_to_global()
+
+    def _revert_current_photo_to_global(self) -> None:
+        photo = self._current_photo()
+        if photo is None:
+            return
+        if photo.has_override:
+            photo.override_config = None
+            self._photo_list.refresh_row(self._current_index)
+        self._bind_active_config(self._global_cfg)
+        self._sync_scope_ui()
+        self._refresh_scene_overlay(reset_fit=False)
+        self._show_status_toast(f"已恢复全局参数：{photo.display_name}")
+
+    def _persist_active_override_if_needed(self) -> None:
+        photo = self._current_photo()
+        if photo is not None and photo.has_override and self._active_cfg is not self._global_cfg:
+            photo.override_config = extract_visual_dict(self._active_cfg)
+
+    def _on_export_selection_changed(self, checked: int, total: int) -> None:
+        if total > 0:
+            self._btn_toolbar_export.setText(f"开始批量导出 ({checked})")
+        else:
+            self._btn_toolbar_export.setText("开始批量导出")
+        self._export_panel.update_export_count(checked, total)
 
     def _step_photo(self, delta: int) -> None:
         if not self._photos:
@@ -274,7 +441,6 @@ class MainWindow(QMainWindow):
 
     def _drain_messages(self) -> None:
         """Process fast-lane previews first, then a bounded slice of background results per 16ms tick."""
-        # 1. Fast lane: active preview ALWAYS drains immediately without waiting behind thumbs/prefetch
         latest_preview: tuple[int, str, int, int, bytes | None] | None = None
         while True:
             try:
@@ -299,7 +465,6 @@ class MainWindow(QMainWindow):
                         self._refresh_scene_overlay(reset_fit=self._pending_reset_fit)
                         self._schedule_adjacent_prefetch(self._current_index)
 
-        # 2. Normal lane: imports, thumbs, prefetch (strictly bounded per tick)
         prefetch_handled = 0
         thumb_handled = 0
         for _ in range(8):
@@ -365,7 +530,6 @@ class MainWindow(QMainWindow):
             self._pixmap_cache.popitem(last=False)
 
     def _schedule_adjacent_prefetch(self, center_idx: int) -> None:
-        """Warm immediate neighbors into QPixmap cache at lowest priority (never blocks clicks)."""
         if self._closing or not self._photos:
             return
         for n_idx in (center_idx + 1, center_idx - 1):
@@ -377,6 +541,22 @@ class MainWindow(QMainWindow):
                 continue
             self._prefetch_in_flight.add(key)
             self._image_service.request_prefetch(target, PREVIEW_MAX_EDGE)
+
+    def _remove_checked_photos(self) -> None:
+        checked_rows = [i for i, p in enumerate(self._photos) if p.export_selected]
+        if not checked_rows:
+            return
+        if len(checked_rows) >= len(self._photos):
+            self._clear_photos()
+            return
+        for row in reversed(checked_rows):
+            removed = self._photos.pop(row)
+            self._pixmap_cache.pop(str(removed.path), None)
+            if self._blur_bg_cache is not None and self._blur_bg_cache[0][0] == str(removed.path):
+                self._blur_bg_cache = None
+        next_row = min(checked_rows[0], len(self._photos) - 1)
+        self._photo_list.remove_rows(checked_rows, next_select=next_row)
+        self._select_photo(next_row, reset_fit=True)
 
     def _remove_photo(self, row: int) -> None:
         if not (0 <= row < len(self._photos)):
@@ -390,6 +570,8 @@ class MainWindow(QMainWindow):
             self._thumb_gen = self._image_service.reset_thumb_generation()
             self._photo_list.set_photos([], 0)
             self._canvas.clear_preview()
+            self._bind_active_config(self._global_cfg)
+            self._sync_scope_ui()
             self._frame_panel.update_photo_readout(None)
             self._watermark_panel.set_current_photo(None)
             self._export_panel.update_filename_preview(None)
@@ -409,6 +591,8 @@ class MainWindow(QMainWindow):
         self._thumb_gen = self._image_service.reset_thumb_generation()
         self._photo_list.set_photos([], 0)
         self._canvas.clear_preview()
+        self._bind_active_config(self._global_cfg)
+        self._sync_scope_ui()
         self._frame_panel.update_photo_readout(None)
         self._watermark_panel.set_current_photo(None)
         self._export_panel.update_filename_preview(None)
@@ -419,6 +603,14 @@ class MainWindow(QMainWindow):
             return
         self._current_index = row
         photo = self._photos[row]
+
+        # Bind either this photo's independent override config or the global config
+        if photo.has_override:
+            self._bind_active_config(resolve_photo_config(photo, self._global_cfg))
+        elif self._active_cfg is not self._global_cfg:
+            self._bind_active_config(self._global_cfg)
+        self._sync_scope_ui()
+
         self._frame_panel.update_photo_readout(photo)
         self._watermark_panel.set_current_photo(photo)
         self._export_panel.update_filename_preview(photo)
@@ -437,28 +629,26 @@ class MainWindow(QMainWindow):
             self._schedule_adjacent_prefetch(self._current_index)
             return
 
-        # Instant visual feedback: show cached filmstrip thumbnail in exact frame layout while hi-res decodes!
         thumb_pm = self._photo_list.get_cached_thumb(key)
         if thumb_pm is not None and not thumb_pm.isNull():
             pw, ph = _preview_target_size(photo, PREVIEW_MAX_EDGE)
-            layout = compute_frame_margins(pw, ph, self._cfg.frame)
-            stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._cfg)
+            layout = compute_frame_margins(pw, ph, self._active_cfg.frame)
+            stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._active_cfg)
             bg_pm = self._get_preview_blur_bg(key, thumb_pm, layout)
             self._canvas.set_base_photo_pixmap(thumb_pm)
             self._canvas.set_loading_hint("高清加载中...")
             self._canvas.update_scene_layers(
                 layout,
-                self._cfg.frame.color,
+                self._active_cfg.frame.color,
                 stamps,
                 reset_fit=reset_fit,
                 bg_pixmap=bg_pm,
-                inner_style=self._cfg.frame.inner_style,
-                is_dark_frame=is_frame_dark(self._cfg.frame),
+                inner_style=self._active_cfg.frame.inner_style,
+                is_dark_frame=is_frame_dark(self._active_cfg.frame),
             )
         else:
             self._canvas.set_loading_hint(f"加载中：{photo.display_name}")
 
-        # Coalesce rapid uncached switches (15ms) before submitting PRIO_PREVIEW=0 task
         self._pending_load_photo = photo
         self._pending_reset_fit = reset_fit
         self._status_photo.setText(f"正在加载预览：{photo.display_name}...")
@@ -481,14 +671,14 @@ class MainWindow(QMainWindow):
         self._preview_req_id = self._image_service.request_preview(photo.path, PREVIEW_MAX_EDGE)
 
     def _get_preview_blur_bg(self, key: str, base_pm: QPixmap, layout) -> QPixmap | None:
-        if not self._cfg.frame.enabled or self._cfg.frame.style != "blur":
+        if not self._active_cfg.frame.enabled or self._active_cfg.frame.style != "blur":
             return None
         cache_key = (
             key,
             layout.canvas_w,
             layout.canvas_h,
-            round(self._cfg.frame.blur_radius, 1),
-            round(self._cfg.frame.blur_dim_pct, 1),
+            round(self._active_cfg.frame.blur_radius, 1),
+            round(self._active_cfg.frame.blur_dim_pct, 1),
         )
         if self._blur_bg_cache is not None and self._blur_bg_cache[0] == cache_key:
             return self._blur_bg_cache[1]
@@ -496,8 +686,8 @@ class MainWindow(QMainWindow):
             base_pm,
             layout.canvas_w,
             layout.canvas_h,
-            blur_radius=self._cfg.frame.blur_radius,
-            dim_pct=self._cfg.frame.blur_dim_pct,
+            blur_radius=self._active_cfg.frame.blur_radius,
+            dim_pct=self._active_cfg.frame.blur_dim_pct,
         )
         self._blur_bg_cache = (cache_key, bg_pm)
         return bg_pm
@@ -518,37 +708,44 @@ class MainWindow(QMainWindow):
             pw, ph = _preview_target_size(photo, PREVIEW_MAX_EDGE)
             src_for_blur = thumb_pm
         try:
-            layout = compute_frame_margins(pw, ph, self._cfg.frame)
-            stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._cfg)
+            layout = compute_frame_margins(pw, ph, self._active_cfg.frame)
+            stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._active_cfg)
             bg_pm = self._get_preview_blur_bg(key, src_for_blur, layout)
             self._canvas.update_scene_layers(
                 layout,
-                self._cfg.frame.color,
+                self._active_cfg.frame.color,
                 stamps,
                 reset_fit=reset_fit,
                 bg_pixmap=bg_pm,
-                inner_style=self._cfg.frame.inner_style,
-                is_dark_frame=is_frame_dark(self._cfg.frame),
+                inner_style=self._active_cfg.frame.inner_style,
+                is_dark_frame=is_frame_dark(self._active_cfg.frame),
             )
             self._update_status_for_photo(photo)
         except Exception as exc:
             self._status_photo.setText(f"预览更新失败：{exc}")
 
     def _apply_preset(self, preset: StylePreset) -> None:
-        preset.apply_to(self._cfg)
-        self._ensure_default_fonts()
-        self._frame_panel.sync_from_config(self._cfg.frame)
-        self._watermark_panel.sync_from_config(self._cfg)
-        self._status_font.setText(f"签名字体：{self._cfg.signature.font_family}")
+        preset.apply_to(self._active_cfg)
+        self._ensure_default_fonts(self._active_cfg)
+        self._persist_active_override_if_needed()
+        self._frame_panel.sync_from_config(self._active_cfg.frame)
+        self._watermark_panel.sync_from_config(self._active_cfg)
+        self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         self._refresh_scene_overlay(reset_fit=False)
 
     def _on_config_changed(self) -> None:
-        self._status_font.setText(f"签名字体：{self._cfg.signature.font_family}")
+        self._persist_active_override_if_needed()
+        self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         if not self._overlay_timer.isActive():
             self._overlay_timer.start()
 
+    def _on_export_config_changed(self) -> None:
+        photo = self._current_photo()
+        if photo is not None:
+            self._export_panel.update_filename_preview(photo)
+
     def _update_status_for_photo(self, photo: PhotoItem) -> None:
-        real_layout = compute_frame_margins(photo.width, photo.height, self._cfg.frame)
+        real_layout = compute_frame_margins(photo.width, photo.height, self._active_cfg.frame)
         exif_desc = photo.exif.brand_display or "无品牌EXIF"
         self._status_photo.setText(
             f"{photo.display_name}  |  原图 {photo.width}×{photo.height} ({photo.aspect_label}) "
@@ -570,22 +767,29 @@ class MainWindow(QMainWindow):
         if box.clickedButton() != btn_yes:
             return
 
-        self._cfg.reset_defaults()
-        self._ensure_default_fonts()
-        self._frame_panel.sync_from_config(self._cfg.frame)
-        self._watermark_panel.sync_from_config(self._cfg)
-        self._export_panel.sync_from_config(self._cfg.export)
+        self._global_cfg.reset_defaults()
+        self._ensure_default_fonts(self._global_cfg)
+        photo = self._current_photo()
+        if photo is not None and photo.has_override:
+            photo.override_config = None
+            self._photo_list.refresh_row(self._current_index)
+        self._bind_active_config(self._global_cfg)
+        self._sync_scope_ui()
+        self._export_panel.sync_from_config(self._global_cfg.export)
         self._preset_bar.refresh("默认画廊 · 顶图标底签名")
-        self._status_font.setText(f"签名字体：{self._cfg.signature.font_family}")
         self._refresh_scene_overlay(reset_fit=False)
 
     def _start_batch_export(self) -> None:
         if not self._photos:
             QMessageBox.information(self, "提示", "请先导入至少一张照片再进行批量导出。")
             return
-        cfg_snapshot = copy.deepcopy(self._cfg)
-        photos_snapshot = list(self._photos)
-        dlg = BatchExportDialog(photos_snapshot, cfg_snapshot, self._renderer, parent=self)
+        selected_photos = [p for p in self._photos if p.export_selected]
+        if not selected_photos:
+            QMessageBox.information(self, "提示", "当前未勾选任何照片，请先在左侧列表勾选需要导出的照片。")
+            return
+        self._persist_active_override_if_needed()
+        cfg_snapshot = copy.deepcopy(self._global_cfg)
+        dlg = BatchExportDialog(selected_photos, cfg_snapshot, self._renderer, parent=self)
         dlg.exec()
 
     def _confirm_exit(self) -> bool:
@@ -610,11 +814,12 @@ class MainWindow(QMainWindow):
         self._poll_timer.stop()
         self._image_service.shutdown()
         self._photo_list.shutdown()
-        try:
-            saved = copy.deepcopy(self._cfg)
-            if saved.signature.font_family == self._initial_default_sig_font:
-                saved.signature.font_family = ""
-            saved.save()
-        except Exception:
-            pass
+        if self._persist_settings_on_close:
+            try:
+                saved = copy.deepcopy(self._global_cfg)
+                if saved.signature.font_family == self._initial_default_sig_font:
+                    saved.signature.font_family = ""
+                saved.save()
+            except Exception:
+                pass
         event.accept()

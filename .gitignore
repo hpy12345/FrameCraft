@@ -23,6 +23,8 @@ dist/
 Thumbs.db
 desktop.ini
 
-# User-specific generated outputs
+# User-specific generated outputs & portable local data/cache
+data/
+.cache/
 输出_水印版/
 *.tmp

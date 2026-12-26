@@ -32,7 +32,7 @@ from framecraft.core.exporter import (
 )
 from framecraft.core.frame_math import compute_frame_margins
 from framecraft.core.renderer import PhotoRenderer
-from framecraft.models.config import AppConfig, ExportConfig
+from framecraft.models.config import AppConfig, ExportConfig, resolve_photo_config
 from framecraft.models.photo_item import PhotoItem
 from framecraft.ui.widgets.acr_slider import AcrSlider
 
@@ -135,6 +135,12 @@ class ExportPanel(QGroupBox):
         ext = resolve_output_extension(photo.path, self._cfg)
         self._name_preview.setText(f"示例：{photo.path.stem}_水印版{ext}")
 
+    def update_export_count(self, checked: int, total: int) -> None:
+        if total > 0:
+            self._btn_export.setText(f"开始批量导出 ({checked}/{total})")
+        else:
+            self._btn_export.setText("开始批量导出")
+
     def _on_changed(self, *_args) -> None:
         if self._syncing:
             return
@@ -234,21 +240,22 @@ class BatchExportDialog(QDialog):
 
         photo = self._photos[self._next_idx]
         total = len(self._photos)
-        self._status.setText(f"正在导出 ({self._next_idx + 1}/{total})：{photo.display_name}")
+        tag = " [独立参数]" if photo.has_override else ""
+        self._status.setText(f"正在导出 ({self._next_idx + 1}/{total})：{photo.display_name}{tag}")
 
+        eff_cfg = resolve_photo_config(photo, self._config)
         try:
-            layout = compute_frame_margins(photo.width, photo.height, self._config.frame)
-            stamps = self._renderer.render_watermark_stamps(photo, layout, self._config)
+            layout = compute_frame_margins(photo.width, photo.height, eff_cfg.frame)
+            stamps = self._renderer.render_watermark_stamps(photo, layout, eff_cfg)
         except Exception as exc:
             self._handle_result(ExportResult(source=photo.path, output=None, ok=False, message=str(exc)))
             return
 
         self._in_flight = True
         q = self._done_queue
-        cfg = self._config
 
         def _job() -> None:
-            res = export_photo_with_stamps(photo, cfg, layout, stamps)
+            res = export_photo_with_stamps(photo, eff_cfg, layout, stamps)
             q.put(res)
 
         self._executor.submit(_job)

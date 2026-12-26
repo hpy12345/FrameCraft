@@ -441,7 +441,7 @@ def test_rapid_photo_switching_mixed_ratios_no_freeze(tmp_path: Path, font_manag
 
     cfg = AppConfig()
     cfg.exif.enabled = True
-    win = MainWindow(font_manager, cfg)
+    win = MainWindow(font_manager, cfg, persist_settings=False)
     win._skip_close_confirm = True
     win.show()
     qapp.processEvents()
@@ -610,3 +610,115 @@ def test_v2_polaroid_wide_chin_layout_and_presets(tmp_path: Path):
     names = [p.name for p in pm.list_presets()]
     assert "毛玻璃暗房 · 沉浸光影" in names
     assert "拍立得宽底 · 叙事胶片" in names
+
+
+def test_watermark_stack_order_default_signature_above_exif_and_configurable(tmp_path: Path, font_manager: FontManager):
+    """When signature and EXIF share an anchor, signature defaults to ABOVE EXIF and order is configurable."""
+    src = tmp_path / "stack_test.jpg"
+    Image.new("RGB", (1500, 1000), (40, 50, 60)).save(
+        str(src), format="JPEG", exif=_make_exif_bytes(b"SONY", b"ILCE-7RM5")
+    )
+    item = inspect_photo_metadata(src)
+    cfg = AppConfig()
+    cfg.brand.enabled = False
+    cfg.exif.enabled = True
+    cfg.exif.anchor = "frame_bottom_center"
+    cfg.signature.enabled = True
+    cfg.signature.anchor = "frame_bottom_center"
+
+    layout = compute_frame_margins(1200, 800, cfg.frame)
+    renderer = PhotoRenderer(font_manager)
+
+    # Default order: signature above EXIF
+    placed_default = renderer._compute_positioned_items(item, layout, cfg)
+    assert len(placed_default) == 2
+    assert placed_default[0][0].payload["text"] == cfg.signature.text
+    assert placed_default[0][2] < placed_default[1][2]  # signature y < exif y
+
+    # Swapped order: EXIF above signature
+    cfg.watermark_order = ["exif", "signature", "brand"]
+    placed_swapped = renderer._compute_positioned_items(item, layout, cfg)
+    assert len(placed_swapped) == 2
+    assert "ILCE-7RM5" in placed_swapped[0][0].payload["text"]
+    assert placed_swapped[0][2] < placed_swapped[1][2]  # exif y < signature y
+
+
+def test_per_photo_independent_override_and_selective_export(tmp_path: Path, font_manager: FontManager, qapp):
+    """Verify per-photo independent editing, checkbox export filtering, and revert-to-global."""
+    from framecraft.models.config import resolve_photo_config
+    from framecraft.ui.main_window import MainWindow
+
+    paths: list[Path] = []
+    for idx in range(3):
+        p = tmp_path / f"shot_{idx}.jpg"
+        Image.new("RGB", (1200, 800), (40 + idx * 30, 60, 90)).save(
+            str(p), format="JPEG", quality=95, exif=_make_exif_bytes(b"NIKON CORPORATION", b"NIKON Z 8")
+        )
+        paths.append(p)
+
+    cfg = AppConfig()
+    cfg.frame.color = "#F4F2ED"
+    win = MainWindow(font_manager, cfg, persist_settings=False)
+    win._skip_close_confirm = True
+    win.show()
+    win._add_paths(paths)
+    deadline = time.perf_counter() + 6.0
+    while len(win._photos) < 3 and time.perf_counter() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert len(win._photos) == 3
+
+    # Toggle photo 1 to independent mode and customize its frame color + polaroid mode
+    win._photo_list.set_current_row(1)
+    qapp.processEvents()
+    win._rb_scope_single.setChecked(True)
+    qapp.processEvents()
+    assert win._photos[1].has_override is True
+    win._frame_panel._apply_preset("#0E0D0C")
+    win._frame_panel._rb_polaroid.setChecked(True)
+    qapp.processEvents()
+
+    # Photo 0 and Photo 2 must still inherit global config (#F4F2ED, adaptive)
+    assert resolve_photo_config(win._photos[0], win._global_cfg).frame.color == "#F4F2ED"
+    assert resolve_photo_config(win._photos[0], win._global_cfg).frame.mode == "adaptive"
+    eff1 = resolve_photo_config(win._photos[1], win._global_cfg)
+    assert eff1.frame.color == "#0E0D0C" and eff1.frame.mode == "polaroid"
+
+    # Switching away and back to photo 1 restores its independent settings in UI
+    win._photo_list.set_current_row(0)
+    qapp.processEvents()
+    assert win._rb_scope_global.isChecked() is True
+    assert win._active_cfg.frame.color == "#F4F2ED"
+    win._photo_list.set_current_row(1)
+    qapp.processEvents()
+    assert win._rb_scope_single.isChecked() is True
+    assert win._active_cfg.frame.color == "#0E0D0C"
+
+    # Selective checkbox export: uncheck photo 2
+    win._photo_list.toggle_export_selected(2)
+    qapp.processEvents()
+    selected = [p for p in win._photos if p.export_selected]
+    assert len(selected) == 2
+    assert "2" in win._btn_toolbar_export.text()
+
+    # Revert photo 1 back to global
+    win._revert_current_photo_to_global()
+    qapp.processEvents()
+    assert win._photos[1].has_override is False
+    assert win._rb_scope_global.isChecked() is True
+    assert resolve_photo_config(win._photos[1], win._global_cfg).frame.color == "#F4F2ED"
+
+    # Clicking remove button when photos 0 & 1 are checked removes BOTH checked photos, leaving photo 2
+    win._photo_list._on_remove_clicked()
+    qapp.processEvents()
+    assert len(win._photos) == 1
+    assert win._photos[0].path.name == "shot_2.jpg"
+
+    # Clicking Select All then Remove removes all remaining photos cleanly
+    win._photo_list._set_all_export_selected(True)
+    win._photo_list._on_remove_clicked()
+    qapp.processEvents()
+    assert len(win._photos) == 0
+
+    win.close()
+    qapp.processEvents()

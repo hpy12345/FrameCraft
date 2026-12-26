@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QPushButton,
     QRadioButton,
@@ -24,7 +25,12 @@ from PySide6.QtWidgets import (
 
 from framecraft.core.font_manager import FontManager
 from framecraft.core.logo_manager import get_logo_choices, import_user_logo
-from framecraft.models.config import SEPARATOR_OPTIONS, AppConfig
+from framecraft.models.config import (
+    SEPARATOR_OPTIONS,
+    WATERMARK_ORDER_OPTIONS,
+    AppConfig,
+    normalize_watermark_order,
+)
 from framecraft.models.photo_item import PhotoItem
 from framecraft.ui.widgets.acr_slider import AcrSlider
 from framecraft.ui.widgets.anchor_selector import AnchorSelector
@@ -63,6 +69,19 @@ class WatermarkPanel(QGroupBox):
         toggle_bar.addWidget(self._chk_sig_en)
         toggle_bar.addStretch(1)
         root.addLayout(toggle_bar)
+
+        order_row = QHBoxLayout()
+        order_row.setSpacing(6)
+        lbl_order = QLabel("同位顺序")
+        lbl_order.setObjectName("mutedLabel")
+        self._cb_stack_order = QComboBox()
+        self._cb_stack_order.setToolTip("当多个水印处于同一位置时，从上到下的排布顺序")
+        for label, order_list in WATERMARK_ORDER_OPTIONS:
+            self._cb_stack_order.addItem(label, tuple(order_list))
+        self._cb_stack_order.currentIndexChanged.connect(self._on_stack_order_changed)
+        order_row.addWidget(lbl_order)
+        order_row.addWidget(self._cb_stack_order, 1)
+        root.addLayout(order_row)
 
         self._tabs = QTabWidget()
         self._tabs.addTab(self._build_brand_tab(), "品牌")
@@ -385,6 +404,10 @@ class WatermarkPanel(QGroupBox):
         self._chk_exif_en.setChecked(cfg.exif.enabled)
         self._chk_sig_en.setChecked(cfg.signature.enabled)
 
+        cur_order = tuple(normalize_watermark_order(cfg.watermark_order))
+        ord_idx = self._cb_stack_order.findData(cur_order)
+        self._cb_stack_order.setCurrentIndex(max(0, ord_idx))
+
         # Brand
         self._rb_brand_logo.setChecked(cfg.brand.style == "logo")
         self._rb_brand_text.setChecked(cfg.brand.style == "text")
@@ -456,6 +479,14 @@ class WatermarkPanel(QGroupBox):
         self._cfg.exif.enabled = self._chk_exif_en.isChecked()
         self._cfg.signature.enabled = self._chk_sig_en.isChecked()
         self.config_changed.emit()
+
+    def _on_stack_order_changed(self) -> None:
+        if self._syncing:
+            return
+        data = self._cb_stack_order.currentData()
+        if data:
+            self._cfg.watermark_order = list(data)
+            self.config_changed.emit()
 
     def _on_brand_changed(self, *_args) -> None:
         if self._syncing:

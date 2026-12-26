@@ -57,6 +57,9 @@ class StylePresetBar(QGroupBox):
 
         self.refresh()
 
+    def set_config(self, config: AppConfig) -> None:
+        self._cfg = config
+
     def refresh(self, select_name: str | None = None) -> None:
         self._syncing = True
         prev = select_name or self._combo.currentData()

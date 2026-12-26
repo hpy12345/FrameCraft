@@ -38,7 +38,7 @@ from framecraft.core.logo_manager import (
     is_dark_hex_color,
     resolve_brand_logo,
 )
-from framecraft.models.config import AppConfig, FrameConfig
+from framecraft.models.config import AppConfig, FrameConfig, normalize_watermark_order
 from framecraft.models.photo_item import PhotoItem
 
 
@@ -785,52 +785,50 @@ class PhotoRenderer:
 
         groups: dict[str, list[_LayerItem]] = {}
 
-        # 1. Brand Watermark
-        if config.brand.enabled:
-            brand_override = (photo.manual_brand_override or config.brand.manual_brand or "").strip()
-            if brand_override:
-                b_key, b_disp = normalize_brand(brand_override, brand_override)
-                if not b_disp:
-                    b_disp = brand_override
-            else:
-                b_key, b_disp = photo.exif.brand_key, photo.exif.brand_display
+        for layer_key in normalize_watermark_order(getattr(config, "watermark_order", None)):
+            if layer_key == "brand" and config.brand.enabled:
+                brand_override = (photo.manual_brand_override or config.brand.manual_brand or "").strip()
+                if brand_override:
+                    b_key, b_disp = normalize_brand(brand_override, brand_override)
+                    if not b_disp:
+                        b_disp = brand_override
+                else:
+                    b_key, b_disp = photo.exif.brand_key, photo.exif.brand_display
 
-            item = self._measure_brand_item(b_key, b_disp, config, short_side)
-            if item is not None:
-                groups.setdefault(config.brand.anchor, []).append(item)
+                item = self._measure_brand_item(b_key, b_disp, config, short_side)
+                if item is not None:
+                    groups.setdefault(config.brand.anchor, []).append(item)
 
-        # 2. EXIF Specs Watermark (OPPO Sans + airy tracking)
-        if config.exif.enabled:
-            text = format_exif_text(photo.exif, config.exif, photo.manual_exif_override)
-            if text:
-                family = config.exif.font_family or self.font_manager.get_default_exif_font()
-                px_size = max(8.0, short_side * (config.exif.scale_pct / 100.0))
-                ls_pct = float(getattr(config.exif, "letter_spacing_pct", 110.0) or 110.0)
-                font = _make_hq_font(family, px_size, bold=False, letter_spacing_pct=ls_pct)
-                w, h, _rect = _measure_text_metrics(font, text)
-                item = _LayerItem(
-                    kind="text",
-                    width=w,
-                    height=h,
-                    payload={
-                        "text": text,
-                        "family": family,
-                        "px_size": px_size,
-                        "bold": False,
-                        "letter_spacing": ls_pct,
-                        "color": config.exif.color,
-                        "opacity": config.exif.opacity,
-                        "ox_pct": config.exif.offset_x_pct,
-                        "oy_pct": config.exif.offset_y_pct,
-                    },
-                )
-                groups.setdefault(config.exif.anchor, []).append(item)
+            elif layer_key == "exif" and config.exif.enabled:
+                text = format_exif_text(photo.exif, config.exif, photo.manual_exif_override)
+                if text:
+                    family = config.exif.font_family or self.font_manager.get_default_exif_font()
+                    px_size = max(8.0, short_side * (config.exif.scale_pct / 100.0))
+                    ls_pct = float(getattr(config.exif, "letter_spacing_pct", 110.0) or 110.0)
+                    font = _make_hq_font(family, px_size, bold=False, letter_spacing_pct=ls_pct)
+                    w, h, _rect = _measure_text_metrics(font, text)
+                    item = _LayerItem(
+                        kind="text",
+                        width=w,
+                        height=h,
+                        payload={
+                            "text": text,
+                            "family": family,
+                            "px_size": px_size,
+                            "bold": False,
+                            "letter_spacing": ls_pct,
+                            "color": config.exif.color,
+                            "opacity": config.exif.opacity,
+                            "ox_pct": config.exif.offset_x_pct,
+                            "oy_pct": config.exif.offset_y_pct,
+                        },
+                    )
+                    groups.setdefault(config.exif.anchor, []).append(item)
 
-        # 3. Personal Signature Watermark
-        if config.signature.enabled:
-            sig_item = self._measure_signature_item(config, short_side)
-            if sig_item is not None:
-                groups.setdefault(config.signature.anchor, []).append(sig_item)
+            elif layer_key == "signature" and config.signature.enabled:
+                sig_item = self._measure_signature_item(config, short_side)
+                if sig_item is not None:
+                    groups.setdefault(config.signature.anchor, []).append(sig_item)
 
         if not groups:
             return []

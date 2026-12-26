@@ -56,10 +56,20 @@ def get_app_icon_path() -> Path:
 
 
 def get_user_data_dir() -> Path:
-    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
-    target = Path(base) / "FrameCraft"
-    target.mkdir(parents=True, exist_ok=True)
-    return target
+    """Return portable data directory under the app/workspace folder (falls back to APPDATA if read-only)."""
+    exe_dir = get_exe_dir()
+    if exe_dir.name.lower() == "dist" and (exe_dir.parent / "data").is_dir() and not (exe_dir / "data").is_dir():
+        candidate = exe_dir.parent / "data"
+    else:
+        candidate = exe_dir / "data"
+    try:
+        candidate.mkdir(parents=True, exist_ok=True)
+        return candidate
+    except OSError:
+        base = os.environ.get("APPDATA") or str(Path.home() / ".config")
+        fallback = Path(base) / "FrameCraft"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 def get_settings_path() -> Path:

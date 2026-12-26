@@ -14,6 +14,7 @@ from framecraft.models.config import (
     FrameConfig,
     SignatureWatermarkConfig,
     _filter_kwargs,
+    normalize_watermark_order,
 )
 from framecraft.paths import get_presets_path
 
@@ -25,6 +26,7 @@ class StylePreset:
     brand: dict[str, Any]
     exif: dict[str, Any]
     signature: dict[str, Any]
+    watermark_order: list[str] | None = None
     is_builtin: bool = False
     is_modified: bool = False
 
@@ -36,6 +38,7 @@ class StylePreset:
         config.signature = SignatureWatermarkConfig(
             **_filter_kwargs(SignatureWatermarkConfig, self.signature)
         )
+        config.watermark_order = normalize_watermark_order(self.watermark_order)
 
     @classmethod
     def from_config(
@@ -51,6 +54,7 @@ class StylePreset:
             brand=asdict(config.brand),
             exif=asdict(config.exif),
             signature=asdict(config.signature),
+            watermark_order=normalize_watermark_order(config.watermark_order),
             is_builtin=is_builtin,
             is_modified=is_modified,
         )
@@ -184,6 +188,7 @@ class PresetManager:
                         brand=item.get("brand", {}),
                         exif=item.get("exif", {}),
                         signature=item.get("signature", {}),
+                        watermark_order=item.get("watermark_order"),
                         is_builtin=True,
                         is_modified=True,
                     )
@@ -195,6 +200,7 @@ class PresetManager:
                             brand=item.get("brand", {}),
                             exif=item.get("exif", {}),
                             signature=item.get("signature", {}),
+                            watermark_order=item.get("watermark_order"),
                             is_builtin=False,
                             is_modified=False,
                         )
@@ -213,6 +219,7 @@ class PresetManager:
                 "brand": p.brand,
                 "exif": p.exif,
                 "signature": p.signature,
+                "watermark_order": normalize_watermark_order(p.watermark_order),
             }
             for p in all_saved
         ]

@@ -52,6 +52,24 @@ SEPARATOR_OPTIONS: list[tuple[str, str]] = [
     ("斜杠 /", "  /  "),
 ]
 
+WATERMARK_ORDER_OPTIONS: list[tuple[str, list[str]]] = [
+    ("签名在上 → 品牌 → 参数", ["signature", "brand", "exif"]),
+    ("签名在上 → 参数 → 品牌", ["signature", "exif", "brand"]),
+    ("品牌在上 → 签名 → 参数", ["brand", "signature", "exif"]),
+    ("品牌在上 → 参数 → 签名", ["brand", "exif", "signature"]),
+    ("参数在上 → 签名 → 品牌", ["exif", "signature", "brand"]),
+    ("参数在上 → 品牌 → 签名", ["exif", "brand", "signature"]),
+]
+
+
+def normalize_watermark_order(order: list[str] | tuple[str, ...] | None) -> list[str]:
+    valid = [k for k in (order or []) if k in ("signature", "brand", "exif")]
+    out: list[str] = []
+    for k in valid + ["signature", "brand", "exif"]:
+        if k not in out:
+            out.append(k)
+    return out
+
 
 def _filter_kwargs(cls: type, data: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(data, dict):
@@ -150,6 +168,7 @@ class AppConfig:
     exif: ExifWatermarkConfig = field(default_factory=ExifWatermarkConfig)
     signature: SignatureWatermarkConfig = field(default_factory=SignatureWatermarkConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
+    watermark_order: list[str] = field(default_factory=lambda: ["signature", "brand", "exif"])
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -166,6 +185,7 @@ class AppConfig:
                 **_filter_kwargs(SignatureWatermarkConfig, data.get("signature"))
             ),
             export=ExportConfig(**_filter_kwargs(ExportConfig, data.get("export"))),
+            watermark_order=normalize_watermark_order(data.get("watermark_order")),
         )
 
     def save(self, path: Path | None = None) -> None:
@@ -194,3 +214,30 @@ class AppConfig:
         self.exif = fresh.exif
         self.signature = fresh.signature
         self.export = fresh.export
+        self.watermark_order = list(fresh.watermark_order)
+
+
+def extract_visual_dict(cfg: AppConfig) -> dict[str, Any]:
+    """Snapshot only visual styling fields (frame, watermarks, order) for per-photo overrides."""
+    return {
+        "frame": asdict(cfg.frame),
+        "brand": asdict(cfg.brand),
+        "exif": asdict(cfg.exif),
+        "signature": asdict(cfg.signature),
+        "watermark_order": normalize_watermark_order(cfg.watermark_order),
+    }
+
+
+def resolve_photo_config(photo, global_cfg: AppConfig) -> AppConfig:
+    """Return effective AppConfig for a photo: per-photo override if present, otherwise global_cfg."""
+    ov = getattr(photo, "override_config", None)
+    if not isinstance(ov, dict):
+        return global_cfg
+    return AppConfig(
+        frame=FrameConfig(**_filter_kwargs(FrameConfig, ov.get("frame"))),
+        brand=BrandWatermarkConfig(**_filter_kwargs(BrandWatermarkConfig, ov.get("brand"))),
+        exif=ExifWatermarkConfig(**_filter_kwargs(ExifWatermarkConfig, ov.get("exif"))),
+        signature=SignatureWatermarkConfig(**_filter_kwargs(SignatureWatermarkConfig, ov.get("signature"))),
+        export=ExportConfig(**asdict(global_cfg.export)),
+        watermark_order=normalize_watermark_order(ov.get("watermark_order")),
+    )
