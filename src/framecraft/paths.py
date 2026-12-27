@@ -55,21 +55,40 @@ def get_app_icon_path() -> Path:
     return get_bundle_root() / "assets" / "icons" / "app_icon.ico"
 
 
+def _is_shared_shell_folder(directory: Path) -> bool:
+    """Avoid cluttering Desktop / Downloads / Temp with a portable data/ folder when .exe is copied there."""
+    resolved = directory.resolve()
+    low_name = resolved.name.lower()
+    if low_name in ("desktop", "downloads", "temp", "tmp", "桌面", "下载"):
+        return True
+    home = Path.home().resolve()
+    for name in ("Desktop", "Downloads", "OneDrive/Desktop"):
+        try:
+            if resolved == (home / name).resolve():
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def get_user_data_dir() -> Path:
-    """Return portable data directory under the app/workspace folder (falls back to APPDATA if read-only)."""
+    """Return portable data/ dir when placed in a dedicated folder; use APPDATA if run directly from Desktop."""
     exe_dir = get_exe_dir()
-    if exe_dir.name.lower() == "dist" and (exe_dir.parent / "data").is_dir() and not (exe_dir / "data").is_dir():
-        candidate = exe_dir.parent / "data"
-    else:
-        candidate = exe_dir / "data"
-    try:
-        candidate.mkdir(parents=True, exist_ok=True)
-        return candidate
-    except OSError:
-        base = os.environ.get("APPDATA") or str(Path.home() / ".config")
-        fallback = Path(base) / "FrameCraft"
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
+    if not _is_shared_shell_folder(exe_dir):
+        if exe_dir.name.lower() == "dist" and (exe_dir.parent / "data").is_dir() and not (exe_dir / "data").is_dir():
+            candidate = exe_dir.parent / "data"
+        else:
+            candidate = exe_dir / "data"
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            return candidate
+        except OSError:
+            pass
+
+    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
+    fallback = Path(base) / "FrameCraft"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
 
 
 def get_settings_path() -> Path:
