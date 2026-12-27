@@ -53,8 +53,8 @@ class WatermarkPanel(QGroupBox):
         self._syncing = False
 
         root = QVBoxLayout(self)
-        root.setSpacing(8)
-        root.setContentsMargins(10, 12, 10, 10)
+        root.setSpacing(11)
+        root.setContentsMargins(12, 14, 12, 14)
 
         toggle_bar = QHBoxLayout()
         toggle_bar.setSpacing(8)
@@ -84,6 +84,10 @@ class WatermarkPanel(QGroupBox):
         root.addLayout(order_row)
 
         self._tabs = QTabWidget()
+        self._tabs.setObjectName("watermarkSubTabs")
+        self._tabs.setDocumentMode(True)
+        self._tabs.setUsesScrollButtons(False)
+        self._tabs.tabBar().setExpanding(True)
         self._tabs.addTab(self._build_brand_tab(), "品牌")
         self._tabs.addTab(self._build_exif_tab(), "参数")
         self._tabs.addTab(self._build_signature_tab(), "个人签名")
@@ -96,8 +100,8 @@ class WatermarkPanel(QGroupBox):
     def _build_brand_tab(self) -> QWidget:
         w = QWidget()
         form = QFormLayout(w)
-        form.setContentsMargins(10, 10, 10, 10)
-        form.setSpacing(8)
+        form.setContentsMargins(12, 10, 12, 10)
+        form.setSpacing(9)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
 
         style_row = QHBoxLayout()
@@ -175,12 +179,12 @@ class WatermarkPanel(QGroupBox):
     def _build_exif_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(11)
 
         fields_box = QGridLayout()
         fields_box.setHorizontalSpacing(10)
-        fields_box.setVerticalSpacing(4)
+        fields_box.setVerticalSpacing(6)
         self._chk_model = QCheckBox("品牌机型")
         self._chk_lens = QCheckBox("镜头")
         self._chk_focal = QCheckBox("焦距")
@@ -270,8 +274,8 @@ class WatermarkPanel(QGroupBox):
     def _build_signature_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(11)
 
         mode_row = QHBoxLayout()
         mode_row.setSpacing(10)
@@ -289,7 +293,7 @@ class WatermarkPanel(QGroupBox):
         self._sig_text_box = QWidget()
         tf = QFormLayout(self._sig_text_box)
         tf.setContentsMargins(0, 0, 0, 0)
-        tf.setSpacing(8)
+        tf.setSpacing(11)
         self._ed_sig_text = QLineEdit()
         self._ed_sig_text.setPlaceholderText("输入个人签名文字")
         self._ed_sig_text.textChanged.connect(self._on_sig_changed)

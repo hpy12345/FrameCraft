@@ -1,4 +1,4 @@
-# 影框印记 · FrameCraft v2.1
+# 影框印记 · FrameCraft v2.2
 
 运行在 **Windows / macOS** 上的高画质桌面端照片画框与水印批处理软件。
 

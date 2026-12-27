@@ -207,31 +207,26 @@ class MainWindow(QMainWindow):
             "QRadioButton { border:none; background:transparent; }"
         )
         lay = QHBoxLayout(card)
-        lay.setContentsMargins(10, 7, 10, 7)
-        lay.setSpacing(8)
+        lay.setContentsMargins(12, 9, 12, 9)
+        lay.setSpacing(12)
 
         lbl = QLabel("编辑范围")
         lbl.setObjectName("mutedLabel")
 
         self._rb_scope_global = QRadioButton("全局同步")
+        self._rb_scope_global.setToolTip("编辑全局参数；从「仅当前照片」切回此项将清除当前照片的独立参数")
         self._rb_scope_single = QRadioButton("仅当前照片")
+        self._rb_scope_single.setToolTip("开启后，对画框与水印的所有调整仅作用于当前照片")
         self._scope_group = QButtonGroup(self)
         self._scope_group.addButton(self._rb_scope_global)
         self._scope_group.addButton(self._rb_scope_single)
         self._rb_scope_global.setChecked(True)
         self._rb_scope_global.toggled.connect(self._on_scope_toggled)
 
-        self._btn_revert_global = QPushButton("恢复全局")
-        self._btn_revert_global.setObjectName("compactButton")
-        self._btn_revert_global.setToolTip("清除当前照片的独立参数，恢复使用全局设置")
-        self._btn_revert_global.clicked.connect(self._revert_current_photo_to_global)
-        self._btn_revert_global.setEnabled(False)
-
         lay.addWidget(lbl)
         lay.addWidget(self._rb_scope_global)
         lay.addWidget(self._rb_scope_single)
         lay.addStretch(1)
-        lay.addWidget(self._btn_revert_global)
         self._scope_card = card
         return card
 
@@ -262,8 +257,8 @@ class MainWindow(QMainWindow):
         right_panel.setStyleSheet("QWidget#inspectorRoot { background-color:#16161B; }")
         right_panel.setObjectName("inspectorRoot")
         right_lay = QVBoxLayout(right_panel)
-        right_lay.setContentsMargins(10, 8, 10, 10)
-        right_lay.setSpacing(8)
+        right_lay.setContentsMargins(12, 10, 12, 12)
+        right_lay.setSpacing(11)
 
         right_lay.addWidget(self._build_scope_bar())
 
@@ -283,6 +278,10 @@ class MainWindow(QMainWindow):
         self._export_panel.export_clicked.connect(self._start_batch_export)
 
         self._inspector_tabs = QTabWidget()
+        self._inspector_tabs.setObjectName("mainInspectorTabs")
+        self._inspector_tabs.setDocumentMode(True)
+        self._inspector_tabs.setUsesScrollButtons(False)
+        self._inspector_tabs.tabBar().setExpanding(True)
         self._inspector_tabs.addTab(_wrap_tab_scroll(self._frame_panel), "画框")
         self._inspector_tabs.addTab(_wrap_tab_scroll(self._watermark_panel), "水印")
         self._inspector_tabs.addTab(_wrap_tab_scroll(self._export_panel), "导出")
@@ -347,7 +346,6 @@ class MainWindow(QMainWindow):
         self._rb_scope_single.setEnabled(has_photo)
         self._rb_scope_single.setChecked(is_single)
         self._rb_scope_global.setChecked(not is_single)
-        self._btn_revert_global.setEnabled(is_single)
         self._scope_syncing = False
 
         if is_single:
@@ -542,21 +540,25 @@ class MainWindow(QMainWindow):
             self._prefetch_in_flight.add(key)
             self._image_service.request_prefetch(target, PREVIEW_MAX_EDGE)
 
-    def _remove_checked_photos(self) -> None:
-        checked_rows = [i for i, p in enumerate(self._photos) if p.export_selected]
-        if not checked_rows:
+    def _remove_rows_by_indices(self, rows: list[int]) -> None:
+        valid = sorted({i for i in rows if 0 <= i < len(self._photos)})
+        if not valid:
             return
-        if len(checked_rows) >= len(self._photos):
+        if len(valid) >= len(self._photos):
             self._clear_photos()
             return
-        for row in reversed(checked_rows):
+        for row in reversed(valid):
             removed = self._photos.pop(row)
             self._pixmap_cache.pop(str(removed.path), None)
             if self._blur_bg_cache is not None and self._blur_bg_cache[0][0] == str(removed.path):
                 self._blur_bg_cache = None
-        next_row = min(checked_rows[0], len(self._photos) - 1)
-        self._photo_list.remove_rows(checked_rows, next_select=next_row)
+        next_row = min(valid[0], len(self._photos) - 1)
+        self._photo_list.remove_rows(valid, next_select=next_row)
         self._select_photo(next_row, reset_fit=True)
+
+    def _remove_checked_photos(self) -> None:
+        checked_rows = [i for i, p in enumerate(self._photos) if p.export_selected]
+        self._remove_rows_by_indices(checked_rows)
 
     def _remove_photo(self, row: int) -> None:
         if not (0 <= row < len(self._photos)):
@@ -791,6 +793,13 @@ class MainWindow(QMainWindow):
         cfg_snapshot = copy.deepcopy(self._global_cfg)
         dlg = BatchExportDialog(selected_photos, cfg_snapshot, self._renderer, parent=self)
         dlg.exec()
+
+        if cfg_snapshot.export.auto_remove_exported:
+            done_paths = dlg.succeeded_paths()
+            if done_paths:
+                rows_to_remove = [i for i, p in enumerate(self._photos) if str(p.path) in done_paths]
+                self._remove_rows_by_indices(rows_to_remove)
+                self._show_status_toast(f"已自动移除 {len(rows_to_remove)} 张成功导出的照片")
 
     def _confirm_exit(self) -> bool:
         box = QMessageBox(self)

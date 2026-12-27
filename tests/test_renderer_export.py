@@ -726,5 +726,9 @@ def test_per_photo_independent_override_and_selective_export(tmp_path: Path, fon
     qapp.processEvents()
     assert len(win._photos) == 0
 
+    # Verify auto_remove_exported config toggle roundtrips in ExportPanel
+    win._export_panel._chk_auto_remove.setChecked(True)
+    assert win._global_cfg.export.auto_remove_exported is True
+
     win.close()
     qapp.processEvents()

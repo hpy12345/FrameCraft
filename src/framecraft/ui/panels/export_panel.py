@@ -59,11 +59,11 @@ class ExportPanel(QGroupBox):
         self._syncing = False
 
         root = QVBoxLayout(self)
-        root.setSpacing(8)
-        root.setContentsMargins(10, 12, 10, 10)
+        root.setSpacing(13)
+        root.setContentsMargins(14, 16, 14, 14)
 
         form = QFormLayout()
-        form.setSpacing(8)
+        form.setSpacing(12)
 
         dir_row = QHBoxLayout()
         dir_row.setSpacing(5)
@@ -107,7 +107,9 @@ class ExportPanel(QGroupBox):
         self._chk_exif.setToolTip("保留拍摄元数据，并自动修正旋转标记 Orientation=1。")
         self._chk_overwrite = QCheckBox("同名导出文件直接覆盖")
         self._chk_overwrite.setToolTip("仅针对重复导出的 _水印版 文件；程序永不修改原始照片。")
-        for chk in (self._chk_sub0, self._chk_icc, self._chk_exif, self._chk_overwrite):
+        self._chk_auto_remove = QCheckBox("导出成功后自动从列表移除")
+        self._chk_auto_remove.setToolTip("批量导出完成后，自动将已成功导出的照片从左侧列表中移除。")
+        for chk in (self._chk_sub0, self._chk_icc, self._chk_exif, self._chk_overwrite, self._chk_auto_remove):
             chk.toggled.connect(self._on_changed)
             root.addWidget(chk)
 
@@ -118,7 +120,7 @@ class ExportPanel(QGroupBox):
 
         self._btn_export = QPushButton("开始批量导出")
         self._btn_export.setObjectName("primaryButton")
-        self._btn_export.setMinimumHeight(34)
+        self._btn_export.setMinimumHeight(38)
         self._btn_export.clicked.connect(self.export_clicked.emit)
         root.addWidget(self._btn_export)
 
@@ -135,6 +137,7 @@ class ExportPanel(QGroupBox):
         self._chk_icc.setChecked(cfg.preserve_icc)
         self._chk_exif.setChecked(cfg.preserve_exif)
         self._chk_overwrite.setChecked(cfg.overwrite_existing)
+        self._chk_auto_remove.setChecked(cfg.auto_remove_exported)
         self._syncing = False
         self.update_filename_preview(self._current_photo)
 
@@ -162,6 +165,7 @@ class ExportPanel(QGroupBox):
         self._cfg.preserve_icc = self._chk_icc.isChecked()
         self._cfg.preserve_exif = self._chk_exif.isChecked()
         self._cfg.overwrite_existing = self._chk_overwrite.isChecked()
+        self._cfg.auto_remove_exported = self._chk_auto_remove.isChecked()
         self.update_filename_preview(self._current_photo)
         self.config_changed.emit()
 
@@ -305,6 +309,9 @@ class BatchExportDialog(QDialog):
         self._btn_close.setObjectName("primaryButton")
         self._btn_close.style().unpolish(self._btn_close)
         self._btn_close.style().polish(self._btn_close)
+
+    def succeeded_paths(self) -> set[str]:
+        return {str(r.source) for r in self._results if r.ok}
 
     def _open_output(self) -> None:
         if self._last_output_dir and self._last_output_dir.exists():

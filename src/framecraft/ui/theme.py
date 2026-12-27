@@ -243,7 +243,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background-color: #141418;
     border: 1px solid #2E2E39;
     border-radius: 6px;
-    padding: 4px 8px;
+    padding: 6px 9px;
     color: #EAEAEF;
     selection-background-color: #D4A359;
     selection-color: #141416;
@@ -275,8 +275,9 @@ QComboBox QAbstractItemView {{
 }}
 
 QCheckBox, QRadioButton {{
-    spacing: 6px;
+    spacing: 7px;
     color: #D9D9E2;
+    padding: 2px 0px;
 }}
 
 QCheckBox::indicator {{
@@ -350,16 +351,40 @@ QTabWidget::pane {{
     top: -1px;
 }}
 
+QTabBar {{
+    background: transparent;
+}}
+
 QTabBar::tab {{
     background-color: #202028;
     border: 1px solid #2A2A34;
     border-bottom: none;
     border-top-left-radius: 7px;
     border-top-right-radius: 7px;
-    padding: 6px 14px;
-    margin-right: 3px;
+    padding: 8px 14px;
+    margin-right: 4px;
     color: #9393A0;
     font-size: 12px;
+}}
+
+QTabWidget#mainInspectorTabs > QTabBar::tab {{
+    padding: 9px 6px;
+    font-size: 13px;
+    margin-right: 4px;
+}}
+
+QTabWidget#mainInspectorTabs > QTabBar::tab:last {{
+    margin-right: 0px;
+}}
+
+QTabWidget#watermarkSubTabs > QTabBar::tab {{
+    padding: 7px 6px;
+    font-size: 12px;
+    margin-right: 4px;
+}}
+
+QTabWidget#watermarkSubTabs > QTabBar::tab:last {{
+    margin-right: 0px;
 }}
 
 QTabBar::tab:selected {{

@@ -52,8 +52,8 @@ class FramePanel(QGroupBox):
         self._preset_buttons: list[tuple[str, QPushButton]] = []
 
         root = QVBoxLayout(self)
-        root.setSpacing(8)
-        root.setContentsMargins(10, 12, 10, 10)
+        root.setSpacing(13)
+        root.setContentsMargins(14, 16, 14, 14)
 
         # Frame background style: Solid color vs Frosted-glass ambient blur
         style_row = QHBoxLayout()
@@ -74,8 +74,8 @@ class FramePanel(QGroupBox):
         # Solid color box (presets + custom picker)
         self._solid_box = QWidget()
         solid_lay = QVBoxLayout(self._solid_box)
-        solid_lay.setContentsMargins(0, 0, 0, 0)
-        solid_lay.setSpacing(7)
+        solid_lay.setContentsMargins(0, 2, 0, 2)
+        solid_lay.setSpacing(11)
 
         preset_row = QHBoxLayout()
         preset_row.setSpacing(6)
@@ -102,8 +102,8 @@ class FramePanel(QGroupBox):
         # Frosted-glass blur controls box
         self._blur_box = QWidget()
         blur_form = QFormLayout(self._blur_box)
-        blur_form.setContentsMargins(0, 2, 0, 2)
-        blur_form.setSpacing(6)
+        blur_form.setContentsMargins(0, 4, 0, 4)
+        blur_form.setSpacing(11)
         self._sl_blur_radius = AcrSlider(8.0, 80.0, 32.0, decimals=0, step=1.0, suffix=" px")
         self._sl_blur_radius.value_changed.connect(self._on_blur_params_changed)
         self._sl_blur_dim = AcrSlider(-60.0, 40.0, -18.0, decimals=0, step=1.0, suffix="%")

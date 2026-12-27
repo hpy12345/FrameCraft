@@ -159,6 +159,7 @@ class ExportConfig:
     preserve_icc: bool = True
     preserve_exif: bool = True
     overwrite_existing: bool = False
+    auto_remove_exported: bool = False
 
 
 @dataclass
