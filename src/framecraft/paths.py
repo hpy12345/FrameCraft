@@ -72,7 +72,12 @@ def _is_shared_shell_folder(directory: Path) -> bool:
 
 
 def get_user_data_dir() -> Path:
-    """Return portable data/ dir when placed in a dedicated folder; use APPDATA if run directly from Desktop."""
+    """Return user data dir: Application Support on macOS, portable data/ on Windows dedicated folders."""
+    if sys.platform == "darwin":
+        mac_dir = Path.home() / "Library" / "Application Support" / "FrameCraft"
+        mac_dir.mkdir(parents=True, exist_ok=True)
+        return mac_dir
+
     exe_dir = get_exe_dir()
     if not _is_shared_shell_folder(exe_dir):
         if exe_dir.name.lower() == "dist" and (exe_dir.parent / "data").is_dir() and not (exe_dir / "data").is_dir():

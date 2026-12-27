@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import queue
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -35,6 +37,15 @@ from framecraft.core.renderer import PhotoRenderer
 from framecraft.models.config import AppConfig, ExportConfig, resolve_photo_config
 from framecraft.models.photo_item import PhotoItem
 from framecraft.ui.widgets.acr_slider import AcrSlider
+
+
+def _open_folder(path: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(str(path))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
 
 
 class ExportPanel(QGroupBox):
@@ -167,7 +178,7 @@ class ExportPanel(QGroupBox):
         if target:
             p = Path(target)
             p.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(p))
+            _open_folder(p)
 
 
 class BatchExportDialog(QDialog):
@@ -297,7 +308,7 @@ class BatchExportDialog(QDialog):
 
     def _open_output(self) -> None:
         if self._last_output_dir and self._last_output_dir.exists():
-            os.startfile(str(self._last_output_dir))
+            _open_folder(self._last_output_dir)
 
     def _on_cancel_or_close(self) -> None:
         self._cancelled = True

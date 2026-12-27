@@ -28,14 +28,17 @@ FONT_EXTENSIONS: tuple[str, ...] = (".ttf", ".otf", ".ttc")
 # Curated minimal classic Chinese fonts (仿宋、楷体、微软雅黑 removed as requested)
 _CLASSIC_CHINESE_FONTS: list[tuple[str, str]] = [
     ("STXingkai", "华文行楷"),
+    ("Xingkai SC", "华文行楷"),
     ("华文行楷", "华文行楷"),
     ("SimSun", "宋体"),
+    ("Songti SC", "宋体"),
     ("宋体", "宋体"),
 ]
 
-# Curated minimal classic English fonts (only Segoe UI kept from system fonts)
+# Curated minimal classic English fonts (Segoe UI on Windows, SF Pro / Helvetica Neue on macOS)
 _CLASSIC_ENGLISH_FONTS: list[tuple[str, str]] = [
     ("Segoe UI", "Segoe UI"),
+    ("Helvetica Neue", "Helvetica Neue"),
 ]
 
 

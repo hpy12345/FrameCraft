@@ -26,5 +26,6 @@ desktop.ini
 # User-specific generated outputs & portable local data/cache
 data/
 .cache/
+promo_xhs/
 输出_水印版/
 *.tmp
