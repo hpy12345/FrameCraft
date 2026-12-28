@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -71,6 +72,28 @@ def _is_shared_shell_folder(directory: Path) -> bool:
     return False
 
 
+def _get_roaming_data_dir() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
+    return Path(base) / "FrameCraft"
+
+
+def _seed_missing_user_files(target_dir: Path, source_dir: Path) -> None:
+    """Non-destructively inherit existing presets/settings when updating into a fresh folder."""
+    try:
+        if not source_dir.is_dir() or source_dir.resolve() == target_dir.resolve():
+            return
+    except OSError:
+        return
+    for filename in ("presets.json", "settings.json"):
+        src = source_dir / filename
+        dst = target_dir / filename
+        if src.is_file() and not dst.exists():
+            try:
+                shutil.copy2(src, dst)
+            except OSError:
+                pass
+
+
 def get_user_data_dir() -> Path:
     """Return user data dir: Application Support on macOS, portable data/ on Windows dedicated folders."""
     if sys.platform == "darwin":
@@ -78,6 +101,7 @@ def get_user_data_dir() -> Path:
         mac_dir.mkdir(parents=True, exist_ok=True)
         return mac_dir
 
+    roaming = _get_roaming_data_dir()
     exe_dir = get_exe_dir()
     if not _is_shared_shell_folder(exe_dir):
         if exe_dir.name.lower() == "dist" and (exe_dir.parent / "data").is_dir() and not (exe_dir / "data").is_dir():
@@ -86,14 +110,13 @@ def get_user_data_dir() -> Path:
             candidate = exe_dir / "data"
         try:
             candidate.mkdir(parents=True, exist_ok=True)
+            _seed_missing_user_files(candidate, roaming)
             return candidate
         except OSError:
             pass
 
-    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
-    fallback = Path(base) / "FrameCraft"
-    fallback.mkdir(parents=True, exist_ok=True)
-    return fallback
+    roaming.mkdir(parents=True, exist_ok=True)
+    return roaming
 
 
 def get_settings_path() -> Path:

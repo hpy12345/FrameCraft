@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -164,6 +165,7 @@ class PresetManager:
         self._factory_builtins: list[StylePreset] = build_builtin_presets()
         self._builtin_overrides: dict[str, StylePreset] = {}
         self._customs: list[StylePreset] = []
+        self._load_error = False
         self.load()
 
     def _builtin_names(self) -> set[str]:
@@ -172,24 +174,38 @@ class PresetManager:
     def load(self) -> None:
         self._builtin_overrides.clear()
         self._customs.clear()
+        self._load_error = False
         if not self._path.is_file():
             return
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
-            if not isinstance(raw, list):
-                return
-            builtin_names = self._builtin_names()
-            for item in raw:
+        except Exception:
+            # Preserve existing file on disk; never silently wipe user presets on transient/corrupt read
+            self._load_error = True
+            return
+        if not isinstance(raw, list):
+            self._load_error = True
+            return
+
+        builtin_names = self._builtin_names()
+        for item in raw:
+            try:
                 if not isinstance(item, dict) or not item.get("name"):
                     continue
                 name = str(item["name"]).strip()
+                if not name:
+                    continue
+                frame = item.get("frame") if isinstance(item.get("frame"), dict) else {}
+                brand = item.get("brand") if isinstance(item.get("brand"), dict) else {}
+                exif = item.get("exif") if isinstance(item.get("exif"), dict) else {}
+                signature = item.get("signature") if isinstance(item.get("signature"), dict) else {}
                 if name in builtin_names:
                     self._builtin_overrides[name] = StylePreset(
                         name=name,
-                        frame=item.get("frame", {}),
-                        brand=item.get("brand", {}),
-                        exif=item.get("exif", {}),
-                        signature=item.get("signature", {}),
+                        frame=frame,
+                        brand=brand,
+                        exif=exif,
+                        signature=signature,
                         watermark_order=item.get("watermark_order"),
                         is_builtin=True,
                         is_modified=True,
@@ -198,21 +214,30 @@ class PresetManager:
                     self._customs.append(
                         StylePreset(
                             name=name,
-                            frame=item.get("frame", {}),
-                            brand=item.get("brand", {}),
-                            exif=item.get("exif", {}),
-                            signature=item.get("signature", {}),
+                            frame=frame,
+                            brand=brand,
+                            exif=exif,
+                            signature=signature,
                             watermark_order=item.get("watermark_order"),
                             is_builtin=False,
                             is_modified=False,
                         )
                     )
-        except Exception:
-            self._builtin_overrides.clear()
-            self._customs.clear()
+            except Exception:
+                continue
 
     def _save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        # Keep a safety backup of existing presets.json before replacing so updates/edits never lose user presets
+        if self._path.is_file():
+            try:
+                bak_path = self._path.with_suffix(".json.bak")
+                if self._load_error:
+                    # Preserve unreadable original file under a distinct rescue name before writing fresh state
+                    bak_path = self._path.with_suffix(".json.corrupt.bak")
+                shutil.copy2(self._path, bak_path)
+            except OSError:
+                pass
         all_saved = [*self._builtin_overrides.values(), *self._customs]
         payload = [
             {
@@ -231,6 +256,7 @@ class PresetManager:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(content)
             os.replace(tmp_name, self._path)
+            self._load_error = False
         except Exception:
             try:
                 os.unlink(tmp_name)

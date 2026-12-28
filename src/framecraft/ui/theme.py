@@ -150,6 +150,11 @@ QScrollArea > QWidget > QWidget {{
     background-color: #16161B;
 }}
 
+QScrollArea#inspectorTabScroll,
+QWidget#inspectorTabScrollContent {{
+    background-color: #18181E;
+}}
+
 QScrollBar:vertical {{
     background: transparent;
     width: 7px;
@@ -188,8 +193,8 @@ QGroupBox {{
     background-color: #1D1D23;
     border: 1px solid #2A2A34;
     border-radius: 10px;
-    margin-top: 11px;
-    padding: 14px 11px 11px 11px;
+    margin-top: 12px;
+    padding: 16px 12px 12px 12px;
     font-weight: 600;
 }}
 
@@ -197,8 +202,9 @@ QGroupBox::title {{
     subcontrol-origin: margin;
     subcontrol-position: top left;
     left: 12px;
-    top: -1px;
-    padding: 0 6px;
+    top: 0px;
+    padding: 1px 7px;
+    border-radius: 4px;
     color: #E2C088;
     font-size: 12px;
     font-weight: 600;
@@ -344,6 +350,14 @@ QSlider::handle:horizontal:hover {{
     border-color: #E7BC78;
 }}
 
+QTabWidget {{
+    background-color: #16161B;
+}}
+
+QTabWidget#watermarkSubTabs {{
+    background-color: #1D1D23;
+}}
+
 QTabWidget::pane {{
     border: 1px solid #2A2A34;
     border-radius: 8px;
@@ -352,7 +366,12 @@ QTabWidget::pane {{
 }}
 
 QTabBar {{
-    background: transparent;
+    background-color: #16161B;
+    qproperty-drawBase: 0;
+}}
+
+QTabWidget#watermarkSubTabs > QTabBar {{
+    background-color: #1D1D23;
 }}
 
 QTabBar::tab {{

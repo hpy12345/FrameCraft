@@ -829,3 +829,36 @@ def test_duplicate_import_dedup_and_arrow_keys_respect_line_edit(tmp_path: Path,
 
     win.close()
     qapp.processEvents()
+
+
+def test_preset_persistence_safety_and_non_destructive_seeding(tmp_path: Path):
+    """Updating/saving presets must create a backup, preserve corrupt originals, and never overwrite existing presets."""
+    from framecraft.paths import _seed_missing_user_files
+
+    preset_file = tmp_path / "presets.json"
+    pm = PresetManager(path=preset_file)
+    cfg = AppConfig()
+    cfg.signature.text = "用户专属签名"
+    pm.save_preset("默认画廊 · 顶图标底签名", cfg)
+    assert preset_file.is_file()
+
+    # Second save creates .bak backup of previous valid presets
+    cfg.signature.text = "二次修改签名"
+    pm.save_preset("自定义我的预设", cfg)
+    bak = tmp_path / "presets.json.bak"
+    assert bak.is_file()
+    assert "用户专属签名" in bak.read_text(encoding="utf-8")
+
+    # Non-destructive seeding into a new folder inherits presets, but never overwrites an existing target
+    old_dir = tmp_path / "old_roaming"
+    new_dir = tmp_path / "new_portable"
+    old_dir.mkdir()
+    new_dir.mkdir()
+    (old_dir / "presets.json").write_text('[{"name":"旧目录预设"}]', encoding="utf-8")
+    _seed_missing_user_files(new_dir, old_dir)
+    assert (new_dir / "presets.json").read_text(encoding="utf-8") == '[{"name":"旧目录预设"}]'
+
+    # If target already has user presets, seeding must NOT overwrite them
+    (new_dir / "presets.json").write_text('[{"name":"当前目录最新预设"}]', encoding="utf-8")
+    _seed_missing_user_files(new_dir, old_dir)
+    assert (new_dir / "presets.json").read_text(encoding="utf-8") == '[{"name":"当前目录最新预设"}]'

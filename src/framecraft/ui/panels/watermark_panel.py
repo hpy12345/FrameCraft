@@ -88,6 +88,7 @@ class WatermarkPanel(QGroupBox):
         self._tabs.setDocumentMode(True)
         self._tabs.setUsesScrollButtons(False)
         self._tabs.tabBar().setExpanding(True)
+        self._tabs.tabBar().setDrawBase(False)
         self._tabs.addTab(self._build_brand_tab(), "品牌")
         self._tabs.addTab(self._build_exif_tab(), "参数")
         self._tabs.addTab(self._build_signature_tab(), "个人签名")
@@ -100,8 +101,8 @@ class WatermarkPanel(QGroupBox):
     def _build_brand_tab(self) -> QWidget:
         w = QWidget()
         form = QFormLayout(w)
-        form.setContentsMargins(12, 10, 12, 10)
-        form.setSpacing(9)
+        form.setContentsMargins(12, 16, 12, 12)
+        form.setSpacing(10)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
 
         style_row = QHBoxLayout()
@@ -179,7 +180,7 @@ class WatermarkPanel(QGroupBox):
     def _build_exif_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setContentsMargins(12, 16, 12, 12)
         lay.setSpacing(11)
 
         fields_box = QGridLayout()
@@ -274,7 +275,7 @@ class WatermarkPanel(QGroupBox):
     def _build_signature_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setContentsMargins(12, 16, 12, 12)
         lay.setSpacing(11)
 
         mode_row = QHBoxLayout()

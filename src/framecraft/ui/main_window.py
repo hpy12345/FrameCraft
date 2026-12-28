@@ -71,12 +71,14 @@ def _preview_target_size(photo: PhotoItem, max_edge: int = PREVIEW_MAX_EDGE) -> 
 
 def _wrap_tab_scroll(widget: QWidget) -> QScrollArea:
     scroll = QScrollArea()
+    scroll.setObjectName("inspectorTabScroll")
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     container = QWidget()
+    container.setObjectName("inspectorTabScrollContent")
     lay = QVBoxLayout(container)
-    lay.setContentsMargins(6, 8, 6, 12)
+    lay.setContentsMargins(8, 20, 8, 14)
     lay.setSpacing(8)
     lay.addWidget(widget)
     lay.addStretch(1)
@@ -91,13 +93,14 @@ class MainWindow(QMainWindow):
         config: AppConfig,
         *,
         persist_settings: bool = True,
+        preset_manager: PresetManager | None = None,
     ) -> None:
         super().__init__()
         self._fm = font_manager
         self._global_cfg = config
         self._active_cfg = config
         self._cfg = config  # Backwards-compatible alias pointing to active config
-        self._preset_mgr = PresetManager()
+        self._preset_mgr = preset_manager if preset_manager is not None else PresetManager()
         self._renderer = PhotoRenderer(font_manager)
         self._photos: list[PhotoItem] = []
         self._current_index: int = -1
@@ -287,6 +290,7 @@ class MainWindow(QMainWindow):
         self._inspector_tabs.setDocumentMode(True)
         self._inspector_tabs.setUsesScrollButtons(False)
         self._inspector_tabs.tabBar().setExpanding(True)
+        self._inspector_tabs.tabBar().setDrawBase(False)
         self._inspector_tabs.addTab(_wrap_tab_scroll(self._frame_panel), "画框")
         self._inspector_tabs.addTab(_wrap_tab_scroll(self._watermark_panel), "水印")
         self._inspector_tabs.addTab(_wrap_tab_scroll(self._export_panel), "导出")
