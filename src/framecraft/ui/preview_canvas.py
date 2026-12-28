@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PIL import Image
@@ -321,13 +322,14 @@ class PreviewCanvas(QWidget):
         painter.setBrush(QColor("#15151A"))
         painter.drawRoundedRect(card_rect, 14.0, 14.0)
 
-        title_font = QFont("Microsoft YaHei UI", 15, QFont.Weight.DemiBold)
+        ui_font = "PingFang SC" if sys.platform == "darwin" else "Microsoft YaHei UI"
+        title_font = QFont(ui_font, 15, QFont.Weight.DemiBold)
         painter.setFont(title_font)
         painter.setPen(QColor("#C9B084"))
         title_rect = QRectF(card_rect.left() + 16, card_rect.top() + 34, card_rect.width() - 32, 34)
         painter.drawText(title_rect, Qt.AlignmentFlag.AlignCenter, "拖拽照片或文件夹到此处导入")
 
-        sub_font = QFont("Microsoft YaHei UI", 9)
+        sub_font = QFont(ui_font, 9)
         painter.setFont(sub_font)
         painter.setPen(QColor("#8A8A96"))
         sub_rect = QRectF(card_rect.left() + 16, card_rect.top() + 80, card_rect.width() - 32, 32)
@@ -338,7 +340,8 @@ class PreviewCanvas(QWidget):
         )
 
     def _paint_loading_pill(self, painter: QPainter, text: str) -> None:
-        font = QFont("Microsoft YaHei UI", 9)
+        ui_font = "PingFang SC" if sys.platform == "darwin" else "Microsoft YaHei UI"
+        font = QFont(ui_font, 9)
         painter.setFont(font)
         fm = painter.fontMetrics()
         tw = fm.horizontalAdvance(text)

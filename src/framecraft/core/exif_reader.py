@@ -167,9 +167,12 @@ def format_shutter(raw: Any) -> str:
     if val is None or val <= 0:
         return ""
     if val < 1.0:
-        denom = round(1.0 / val)
-        if denom > 0:
+        inv = 1.0 / val
+        denom = round(inv)
+        # Use fractional shutter (1/Xs) for fast exposures (<= 0.25s) or clean reciprocals >= 2 (e.g. 1/2s, 1/3s)
+        if denom >= 2 and (val <= 0.25 or abs(inv - denom) / inv < 0.02):
             return f"1/{denom}s"
+        return f"{_fmt_number(val, 1)}s"
     if val >= 10.0:
         return f"{_fmt_number(val, 0)}s"
     return f"{_fmt_number(val, 1)}s"
@@ -294,7 +297,7 @@ def build_exif_info_from_raw(raw: dict[str, Any]) -> ExifInfo:
     shutter = format_shutter(raw.get("shutter"))
     iso = format_iso(raw.get("iso"))
     date_taken = format_date_taken(raw.get("date"))
-    orientation = raw.get("orientation") or 1
+    orientation = _parse_orientation(raw.get("orientation"))
 
     has_exif = any([make, model, lens, focal_length, aperture, shutter, iso])
     return ExifInfo(
@@ -308,7 +311,7 @@ def build_exif_info_from_raw(raw: dict[str, Any]) -> ExifInfo:
         shutter=shutter,
         iso=iso,
         date_taken=date_taken,
-        orientation=int(orientation) if 1 <= int(orientation) <= 8 else 1,
+        orientation=orientation,
         has_exif=has_exif,
     )
 
@@ -383,6 +386,11 @@ def prepare_exif_bytes_for_export(
         if "Exif" in exif_dict and isinstance(exif_dict["Exif"], dict):
             exif_dict["Exif"][piexif.ExifIFD.PixelXDimension] = int(canvas_w)
             exif_dict["Exif"][piexif.ExifIFD.PixelYDimension] = int(canvas_h)
+            # Guard against known piexif TypeError when cameras write SceneType/FileSource as int instead of bytes
+            for tag_id in (piexif.ExifIFD.SceneType, piexif.ExifIFD.FileSource):
+                val = exif_dict["Exif"].get(tag_id)
+                if isinstance(val, int):
+                    exif_dict["Exif"][tag_id] = bytes([val & 0xFF])
         exif_dict["thumbnail"] = None
         if "1st" in exif_dict:
             exif_dict["1st"] = {}

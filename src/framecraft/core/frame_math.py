@@ -57,8 +57,19 @@ def match_standard_ratio(width: int, height: int) -> RatioSpec:
     return min(STANDARD_RATIOS, key=lambda spec: abs(math.log(r / spec.ratio)))
 
 
-def compute_frame_margins(width: int, height: int, cfg: FrameConfig) -> FrameLayout:
-    """Compute exact integer expansion margins in pixels for given photo dimensions."""
+def compute_frame_margins(
+    width: int,
+    height: int,
+    cfg: FrameConfig,
+    *,
+    preview_scale: float = 1.0,
+) -> FrameLayout:
+    """Compute exact integer expansion margins in pixels for given photo dimensions.
+
+    When computing margins for a downscaled preview image in custom pixel (``px``) mode,
+    pass ``preview_scale = preview_w / original_w`` so the preview border thickness
+    matches the full-resolution export proportionally.
+    """
     spec = match_standard_ratio(width, height)
     if not cfg.enabled or width <= 0 or height <= 0:
         return FrameLayout(
@@ -108,10 +119,11 @@ def compute_frame_margins(width: int, height: int, cfg: FrameConfig) -> FrameLay
 
     # Custom mode
     if cfg.custom_unit == "px":
-        left = max(0, round(cfg.custom_left))
-        right = max(0, round(cfg.custom_right))
-        top = max(0, round(cfg.custom_top))
-        bottom = max(0, round(cfg.custom_bottom))
+        ps = max(1e-4, float(preview_scale))
+        left = max(0, round(cfg.custom_left * ps))
+        right = max(0, round(cfg.custom_right * ps))
+        top = max(0, round(cfg.custom_top * ps))
+        bottom = max(0, round(cfg.custom_bottom * ps))
     else:
         left = max(0, round(width * (cfg.custom_left / 100.0)))
         right = max(0, round(width * (cfg.custom_right / 100.0)))

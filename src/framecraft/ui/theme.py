@@ -21,13 +21,13 @@ def build_darkroom_qss() -> str:
 QMainWindow, QDialog {{
     background-color: #131317;
     color: #EAEAEF;
-    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", "Helvetica Neue", sans-serif;
     font-size: 12px;
 }}
 
 QWidget {{
     color: #EAEAEF;
-    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", "Helvetica Neue", sans-serif;
     font-size: 12px;
 }}
 

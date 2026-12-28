@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import tifffile
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageFilter
 from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -118,6 +118,51 @@ def _make_hq_font(
 
 
 _SVG_RENDERER_CACHE: dict[str, QSvgRenderer] = {}
+_PNG_QIMAGE_CACHE: OrderedDict[tuple[str, int], QImage] = OrderedDict()
+_MAX_PNG_QIMAGE_CACHE = 32
+
+_EXIF_TRANSPOSE_MAP: dict[int, Image.Transpose] = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+
+
+def invalidate_asset_caches() -> None:
+    """Clear cached SVG renderers and PNG QImages (e.g. after importing/replacing a logo)."""
+    _SVG_RENDERER_CACHE.clear()
+    _PNG_QIMAGE_CACHE.clear()
+
+
+def _apply_exif_orientation(img: Image.Image, orient: int) -> Image.Image:
+    """Apply EXIF orientation explicitly so Pillow mode conversions never lose rotation."""
+    op = _EXIF_TRANSPOSE_MAP.get(orient)
+    return img.transpose(op) if op is not None else img
+
+
+def _get_cached_png_qimage(path: Path) -> QImage | None:
+    """LRU-cached QImage loader keyed by (resolved_path, mtime_ns) for 0-disk-I/O 120-FPS slider updates."""
+    try:
+        resolved = str(path.resolve()).lower()
+        mtime_ns = path.stat().st_mtime_ns
+    except OSError:
+        return None
+    key = (resolved, mtime_ns)
+    cached = _PNG_QIMAGE_CACHE.get(key)
+    if cached is not None:
+        _PNG_QIMAGE_CACHE.move_to_end(key)
+        return cached
+    src = QImage(str(path))
+    if src.isNull():
+        return None
+    _PNG_QIMAGE_CACHE[key] = src
+    while len(_PNG_QIMAGE_CACHE) > _MAX_PNG_QIMAGE_CACHE:
+        _PNG_QIMAGE_CACHE.popitem(last=False)
+    return src
 
 
 def is_frame_dark(frame_cfg: FrameConfig) -> bool:
@@ -197,8 +242,8 @@ def _render_png_qimage(
     tint_color: QColor | None,
     opacity: float,
 ) -> QImage | None:
-    src = QImage(str(png_path))
-    if src.isNull():
+    src = _get_cached_png_qimage(png_path)
+    if src is None or src.isNull():
         return None
     w = max(1, target_w)
     h = max(1, target_h)
@@ -291,7 +336,7 @@ def load_source_image_8bit(path: Path, draft_max_edge: int | None = None) -> tup
                 work = img.convert("RGB")
 
         if orient != 1:
-            work = ImageOps.exif_transpose(work)
+            work = _apply_exif_orientation(work, orient)
         else:
             work.load()
         return work, icc_bytes, bit_depth
@@ -334,18 +379,7 @@ def load_preview_base(path: Path, max_edge: int = 1200) -> tuple[Image.Image, by
             work = img.convert("RGB") if img.mode != "RGB" else img.copy()
 
         if orient != 1:
-            _TRANSPOSE_MAP = {
-                2: Image.Transpose.FLIP_LEFT_RIGHT,
-                3: Image.Transpose.ROTATE_180,
-                4: Image.Transpose.FLIP_TOP_BOTTOM,
-                5: Image.Transpose.TRANSPOSE,
-                6: Image.Transpose.ROTATE_270,
-                7: Image.Transpose.TRANSVERSE,
-                8: Image.Transpose.ROTATE_90,
-            }
-            op = _TRANSPOSE_MAP.get(orient)
-            if op is not None:
-                work = work.transpose(op)
+            work = _apply_exif_orientation(work, orient)
 
     preview_srgb = convert_preview_to_srgb(work, icc_bytes)
     if preview_srgb.mode != "RGB":
@@ -570,10 +604,22 @@ def _apply_inner_style_16bit(
         mask = mask.filter(ImageFilter.GaussianBlur(radius=rad))
         full_mask = mask.resize((cw, ch), Image.Resampling.BILINEAR)
         strength = 0.46 if frame_cfg.style == "blur" else 0.28
-        m_arr = (np.asarray(full_mask, dtype=np.float32) / 255.0) * strength
-        c_f = canvas[..., :3].astype(np.float32)
-        c_f *= 1.0 - m_arr[..., None]
-        canvas[..., :3] = np.clip(np.round(c_f), 0, 65535).astype(np.uint16)
+        m_full = np.asarray(full_mask, dtype=np.uint8)
+        # Blend only the 4 outer border strips (skipping the interior photo rect to cut peak RAM by >80%)
+        border_strips = (
+            (0, 0, cw, layout.top),
+            (0, layout.top + ph, cw, ch),
+            (0, layout.top, layout.left, layout.top + ph),
+            (layout.left + pw, layout.top, cw, layout.top + ph),
+        )
+        scale_f = strength / 255.0
+        for sx0, sy0, sx1, sy1 in border_strips:
+            if sx1 <= sx0 or sy1 <= sy0:
+                continue
+            m_strip = m_full[sy0:sy1, sx0:sx1].astype(np.float32) * scale_f
+            roi = canvas[sy0:sy1, sx0:sx1, :3].astype(np.float32)
+            roi *= 1.0 - m_strip[..., None]
+            canvas[sy0:sy1, sx0:sx1, :3] = np.clip(np.round(roi), 0, 65535).astype(np.uint16)
 
 
 def compose_preview_with_stamps(
@@ -1073,8 +1119,8 @@ class PhotoRenderer:
                             },
                         )
                 else:
-                    src = QImage(str(entry.path))
-                    if not src.isNull() and src.height() > 0:
+                    src = _get_cached_png_qimage(entry.path)
+                    if src is not None and not src.isNull() and src.height() > 0:
                         aspect = src.width() / src.height()
                         eff_h = target_h * (1.75 if aspect <= 1.25 else 1.0)
                         w = max(10.0, eff_h * aspect)
@@ -1126,8 +1172,8 @@ class PhotoRenderer:
         if sig.mode == "image" and sig.image_path:
             p = Path(sig.image_path)
             if p.is_file():
-                src = QImage(str(p))
-                if not src.isNull() and src.height() > 0:
+                src = _get_cached_png_qimage(p)
+                if src is not None and not src.isNull() and src.height() > 0:
                     img_h = target_h * 1.45
                     aspect = src.width() / src.height()
                     return _LayerItem(
@@ -1177,7 +1223,8 @@ class PhotoRenderer:
     ) -> tuple[Image.Image, FrameLayout]:
         """Headless/test preview helper returning composited PIL image."""
         base_img, _ = self._get_preview_base(photo, max_edge)
-        layout = compute_frame_margins(base_img.width, base_img.height, config.frame)
+        p_scale = base_img.width / float(max(1, photo.width))
+        layout = compute_frame_margins(base_img.width, base_img.height, config.frame, preview_scale=p_scale)
         stamps = self.render_watermark_stamps(photo, layout, config)
         return (
             compose_preview_with_stamps(base_img, layout, config.frame.color, stamps, frame_cfg=config.frame),

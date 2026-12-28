@@ -78,6 +78,11 @@ def test_custom_margins_percent_and_px():
     assert (lx.left, lx.right, lx.top, lx.bottom) == (150, 150, 120, 280)
     assert (lx.canvas_w, lx.canvas_h) == (2300, 1400)
 
+    # Preview-scaled pixel margins must keep proportional thickness
+    lx_prev = compute_frame_margins(400, 200, cfg_px, preview_scale=0.2)
+    assert (lx_prev.left, lx_prev.right, lx_prev.top, lx_prev.bottom) == (30, 30, 24, 56)
+    assert (lx_prev.canvas_w, lx_prev.canvas_h) == (460, 280)
+
 
 def test_frame_disabled():
     cfg = FrameConfig(enabled=False)

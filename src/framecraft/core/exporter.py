@@ -86,12 +86,6 @@ def export_photo_with_stamps(
         ext_low = out_path.suffix.lower()
         icc_bytes = rendered.icc_bytes if config.export.preserve_icc else None
 
-        exif_bytes: bytes | None = None
-        if config.export.preserve_exif:
-            exif_bytes = prepare_exif_bytes_for_export(
-                src, rendered.layout.canvas_w, rendered.layout.canvas_h
-            )
-
         if rendered.array_u16 is not None and ext_low in (".tif", ".tiff"):
             extratags = []
             if icc_bytes:
@@ -111,6 +105,12 @@ def export_photo_with_stamps(
             return ExportResult(
                 source=src, output=out_path, ok=True,
                 message="16-bit 无损 TIFF 导出成功", canvas_w=cw, canvas_h=ch,
+            )
+
+        exif_bytes: bytes | None = None
+        if config.export.preserve_exif:
+            exif_bytes = prepare_exif_bytes_for_export(
+                src, rendered.layout.canvas_w, rendered.layout.canvas_h
             )
 
         if rendered.pil_image is not None:

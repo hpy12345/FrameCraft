@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
@@ -52,10 +53,11 @@ class _PhotoItemDelegate(QStyledItemDelegate):
     def __init__(self, thumb_cache: dict[str, QPixmap], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._thumb_cache = thumb_cache
-        self._font_name = QFont("Microsoft YaHei UI", 8, QFont.Weight.DemiBold)
-        self._font_meta = QFont("Microsoft YaHei UI", 7)
-        self._font_badge = QFont("Microsoft YaHei UI", 7)
-        self._font_pill = QFont("Microsoft YaHei UI", 7, QFont.Weight.DemiBold)
+        ui_font = "PingFang SC" if sys.platform == "darwin" else "Microsoft YaHei UI"
+        self._font_name = QFont(ui_font, 8, QFont.Weight.DemiBold)
+        self._font_meta = QFont(ui_font, 7)
+        self._font_badge = QFont(ui_font, 7)
+        self._font_pill = QFont(ui_font, 7, QFont.Weight.DemiBold)
 
     def sizeHint(self, _option: QStyleOptionViewItem, _index) -> QSize:
         return QSize(244, 66)

@@ -58,6 +58,12 @@ def invalidate_logo_cache() -> None:
     _LOGO_LIST_CACHE = None
     _LOGO_MAP_CACHE = None
     _DARK_SVG_CACHE.clear()
+    try:
+        from framecraft.core.renderer import invalidate_asset_caches
+
+        invalidate_asset_caches()
+    except Exception:
+        pass
 
 
 def is_dark_hex_color(hex_color: str) -> bool:

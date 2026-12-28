@@ -183,19 +183,19 @@ class FontManager:
                 return item.family
 
         system_families = set(QFontDatabase.families())
-        for candidate in ("STXingkai", "华文行楷", "SimSun", "宋体", "Segoe UI"):
+        for candidate in ("STXingkai", "Xingkai SC", "华文行楷", "SimSun", "Songti SC", "宋体", "PingFang SC", "Segoe UI", "Helvetica Neue"):
             if candidate in system_families:
                 return candidate
         return "Segoe UI"
 
     def get_default_exif_font(self) -> str:
-        """Priority: bundled Montserrat Medium > Segoe UI."""
+        """Priority: bundled Montserrat Medium > Segoe UI / Helvetica Neue."""
         self.initialize()
         for item in self.registered:
             if item.is_montserrat:
                 return item.family
         system_families = set(QFontDatabase.families())
-        for candidate in ("Montserrat", "Segoe UI"):
+        for candidate in ("Montserrat", "Segoe UI", "Helvetica Neue"):
             if candidate in system_families:
                 return candidate
         return "Segoe UI"

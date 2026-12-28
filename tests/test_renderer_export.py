@@ -732,3 +732,100 @@ def test_per_photo_independent_override_and_selective_export(tmp_path: Path, fon
 
     win.close()
     qapp.processEvents()
+
+
+def test_grayscale_exif_orientation_preserved_on_full_export(tmp_path: Path, font_manager: FontManager):
+    """Non-RGB images (e.g. grayscale 'L') with Orientation=6 must still rotate properly on export."""
+    src = tmp_path / "mono_rot6.jpg"
+    out_dir = tmp_path / "out_mono"
+    # 900x600 stored with Orientation=6 -> display dimensions 600x900
+    Image.new("L", (900, 600), 120).save(
+        str(src), format="JPEG", quality=95, exif=_make_exif_bytes(b"LEICA", b"M11 Monochrom", orient=6)
+    )
+    item = inspect_photo_metadata(src)
+    assert (item.width, item.height) == (600, 900)
+
+    cfg = AppConfig()
+    cfg.frame.enabled = False
+    cfg.brand.enabled = False
+    cfg.signature.enabled = False
+    cfg.export.output_dir = str(out_dir)
+
+    res = export_photo(item, cfg, PhotoRenderer(font_manager))
+    assert res.ok and res.output is not None
+    with Image.open(res.output) as out:
+        assert out.size == (600, 900), f"Expected rotated 600x900 output, got {out.size}"
+
+
+def test_16bit_tiff_shadow_preserves_exact_pixels_and_darkens_border(tmp_path: Path, font_manager: FontManager):
+    """16-bit TIFF gallery shadow blends only border strips without altering a single original photo pixel."""
+    rng = np.random.default_rng(77)
+    arr16 = rng.integers(5000, 60000, size=(400, 600, 3), dtype=np.uint16)
+    src_tif = tmp_path / "shadow16.tif"
+    tifffile.imwrite(str(src_tif), arr16, photometric="rgb")
+
+    cfg = AppConfig()
+    cfg.frame.style = "solid"
+    cfg.frame.color = "#F4F2ED"
+    cfg.frame.inner_style = "shadow"
+    cfg.brand.enabled = False
+    cfg.signature.enabled = False
+    cfg.export.output_dir = str(tmp_path / "out_shadow16")
+
+    res = export_photo(inspect_photo_metadata(src_tif), cfg, PhotoRenderer(font_manager))
+    assert res.ok and res.output is not None
+    out16 = tifffile.imread(str(res.output))
+    lay = compute_frame_margins(600, 400, cfg.frame)
+    # Center photo pixels must be 100% bit-for-bit untouched
+    assert np.array_equal(out16[lay.top : lay.top + 400, lay.left : lay.left + 600, :], arr16)
+    # Bottom border right below the photo must be darker than the outer corner due to drop shadow
+    corner_luma = float(out16[2, 2].mean())
+    under_photo_luma = float(out16[lay.top + 400 + 2, lay.left + 300].mean())
+    assert under_photo_luma < corner_luma - 500.0
+
+
+def test_duplicate_import_dedup_and_arrow_keys_respect_line_edit(tmp_path: Path, font_manager: FontManager, qapp):
+    """Concurrent/duplicate imports must not create duplicate rows, and Left/Right arrows must not hijack QLineEdit."""
+    from PySide6.QtGui import QKeyEvent
+    from framecraft.ui.main_window import MainWindow
+
+    p0 = tmp_path / "dup_0.jpg"
+    p1 = tmp_path / "dup_1.jpg"
+    for p in (p0, p1):
+        Image.new("RGB", (600, 400), (50, 70, 90)).save(str(p), format="JPEG")
+
+    win = MainWindow(font_manager, AppConfig(), persist_settings=False)
+    win._skip_close_confirm = True
+    win.show()
+    # Trigger two overlapping imports of the same files
+    win._add_paths([p0, p1])
+    win._add_paths([p0, p1])
+    deadline = time.perf_counter() + 5.0
+    while len(win._photos) < 2 and time.perf_counter() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    # Give second queued import time to drain
+    time.sleep(0.15)
+    for _ in range(10):
+        qapp.processEvents()
+    assert len(win._photos) == 2
+
+    # Focus a QLineEdit and send Key_Right -> must NOT switch photo index from 0 to 1
+    win._photo_list.set_current_row(0)
+    qapp.processEvents()
+    assert win._current_index == 0
+    win._watermark_panel._ed_sig_text.setFocus()
+    qapp.processEvents()
+    ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier)
+    win.keyPressEvent(ev)
+    assert win._current_index == 0
+
+    # Focus canvas and send Key_Right -> SHOULD step to photo 1
+    win._canvas.setFocus()
+    qapp.processEvents()
+    ev2 = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier)
+    win.keyPressEvent(ev2)
+    assert win._current_index == 1
+
+    win.close()
+    qapp.processEvents()

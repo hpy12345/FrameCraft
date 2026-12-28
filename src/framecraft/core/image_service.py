@@ -68,7 +68,8 @@ class ImageService:
         return req_id
 
     def request_prefetch(self, path: Path, max_edge: int = 1200) -> None:
-        self._tasks.put((PRIO_PREFETCH, next(self._seq), "prefetch", (path, max_edge)))
+        gen = self._thumb_gen
+        self._tasks.put((PRIO_PREFETCH, next(self._seq), "prefetch", (gen, path, max_edge)))
 
     def request_thumb(self, path: Path, size: int = 112) -> None:
         gen = self._thumb_gen
@@ -147,10 +148,14 @@ class ImageService:
                 time.sleep(0.001)
 
             elif kind == "prefetch":
-                path, max_edge = payload
+                gen, path, max_edge = payload
+                if gen != self._thumb_gen:
+                    continue
                 try:
                     w, h, raw = load_preview_rgb_payload(path, max_edge=max_edge)
-                    self.results.put(("prefetch", (str(path), w, h, raw)))
+                    if gen == self._thumb_gen:
+                        self.results.put(("prefetch", (gen, str(path), w, h, raw)))
                 except Exception:
-                    self.results.put(("prefetch", (str(path), 0, 0, None)))
+                    if gen == self._thumb_gen:
+                        self.results.put(("prefetch", (gen, str(path), 0, 0, None)))
                 time.sleep(0.002)

@@ -8,13 +8,18 @@ from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QIcon, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QIcon, QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractSlider,
+    QAbstractSpinBox,
+    QApplication,
     QButtonGroup,
+    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -23,6 +28,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QTabWidget,
+    QTextEdit,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -144,7 +150,6 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._build_body()
         self._build_statusbar()
-        self._build_shortcuts()
         self._sync_scope_ui()
 
     def _ensure_default_fonts(self, cfg: AppConfig) -> None:
@@ -317,11 +322,16 @@ class MainWindow(QMainWindow):
     def _show_status_toast(self, text: str) -> None:
         self.statusBar().showMessage(text, 3000)
 
-    def _build_shortcuts(self) -> None:
-        QShortcut(QKeySequence(Qt.Key.Key_Up), self, activated=lambda: self._step_photo(-1))
-        QShortcut(QKeySequence(Qt.Key.Key_Down), self, activated=lambda: self._step_photo(1))
-        QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=lambda: self._step_photo(-1))
-        QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=lambda: self._step_photo(1))
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key = event.key()
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right):
+            fw = QApplication.focusWidget()
+            if not isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox, QTextEdit, QAbstractSlider)):
+                delta = -1 if key in (Qt.Key.Key_Up, Qt.Key.Key_Left) else 1
+                self._step_photo(delta)
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     def _current_photo(self) -> PhotoItem | None:
         if 0 <= self._current_index < len(self._photos):
@@ -473,12 +483,20 @@ class MainWindow(QMainWindow):
 
             if kind == "import_batch":
                 items, done, total = payload
-                was_empty = len(self._photos) == 0
-                self._photos.extend(items)
-                self._photo_list.append_photos(items, select_first_if_empty=True)
+                existing_keys = {str(p.path.absolute()).lower() for p in self._photos}
+                unique_items = []
+                for it in items:
+                    k = str(it.path.absolute()).lower()
+                    if k not in existing_keys:
+                        existing_keys.add(k)
+                        unique_items.append(it)
+                if unique_items:
+                    was_empty = len(self._photos) == 0
+                    self._photos.extend(unique_items)
+                    self._photo_list.append_photos(unique_items, select_first_if_empty=True)
+                    if was_empty and self._photos:
+                        self._select_photo(0, reset_fit=True)
                 self._status_photo.setText(f"正在导入照片 ({done}/{total})...")
-                if was_empty and self._photos:
-                    self._select_photo(0, reset_fit=True)
 
             elif kind == "import_done":
                 added, failed = payload
@@ -506,8 +524,10 @@ class MainWindow(QMainWindow):
                     break
 
             elif kind == "prefetch":
-                path_str, w, h, raw_bytes = payload
+                gen, path_str, w, h, raw_bytes = payload
                 self._prefetch_in_flight.discard(path_str)
+                if gen != self._thumb_gen:
+                    continue
                 if raw_bytes is not None and path_str not in self._pixmap_cache:
                     qimg = QImage(raw_bytes, w, h, w * 3, QImage.Format.Format_RGB888)
                     pm = QPixmap.fromImage(qimg)
@@ -549,8 +569,10 @@ class MainWindow(QMainWindow):
             return
         for row in reversed(valid):
             removed = self._photos.pop(row)
-            self._pixmap_cache.pop(str(removed.path), None)
-            if self._blur_bg_cache is not None and self._blur_bg_cache[0][0] == str(removed.path):
+            key = str(removed.path)
+            self._pixmap_cache.pop(key, None)
+            self._prefetch_in_flight.discard(key)
+            if self._blur_bg_cache is not None and self._blur_bg_cache[0][0] == key:
                 self._blur_bg_cache = None
         next_row = min(valid[0], len(self._photos) - 1)
         self._photo_list.remove_rows(valid, next_select=next_row)
@@ -634,7 +656,8 @@ class MainWindow(QMainWindow):
         thumb_pm = self._photo_list.get_cached_thumb(key)
         if thumb_pm is not None and not thumb_pm.isNull():
             pw, ph = _preview_target_size(photo, PREVIEW_MAX_EDGE)
-            layout = compute_frame_margins(pw, ph, self._active_cfg.frame)
+            p_scale = pw / float(max(1, photo.width))
+            layout = compute_frame_margins(pw, ph, self._active_cfg.frame, preview_scale=p_scale)
             stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._active_cfg)
             bg_pm = self._get_preview_blur_bg(key, thumb_pm, layout)
             self._canvas.set_base_photo_pixmap(thumb_pm)
@@ -710,7 +733,8 @@ class MainWindow(QMainWindow):
             pw, ph = _preview_target_size(photo, PREVIEW_MAX_EDGE)
             src_for_blur = thumb_pm
         try:
-            layout = compute_frame_margins(pw, ph, self._active_cfg.frame)
+            p_scale = pw / float(max(1, photo.width))
+            layout = compute_frame_margins(pw, ph, self._active_cfg.frame, preview_scale=p_scale)
             stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._active_cfg)
             bg_pm = self._get_preview_blur_bg(key, src_for_blur, layout)
             self._canvas.update_scene_layers(
