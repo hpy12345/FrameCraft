@@ -168,6 +168,6 @@ def export_photo(
     """Convenience single-thread/main-thread export helper."""
     from framecraft.core.frame_math import compute_frame_margins
 
-    layout = compute_frame_margins(photo.width, photo.height, config.frame)
+    layout = compute_frame_margins(photo.width, photo.height, config.frame, theme_style=config.theme.style)
     stamps = renderer.render_watermark_stamps(photo, layout, config)
     return export_photo_with_stamps(photo, config, layout, stamps)

@@ -26,7 +26,9 @@ from PySide6.QtWidgets import (
 from framecraft.core.font_manager import FontManager
 from framecraft.core.logo_manager import get_logo_choices, import_user_logo
 from framecraft.models.config import (
+    FILM_STOCK_PRESETS,
     SEPARATOR_OPTIONS,
+    THEME_STYLE_OPTIONS,
     WATERMARK_ORDER_OPTIONS,
     AppConfig,
     normalize_watermark_order,
@@ -91,7 +93,8 @@ class WatermarkPanel(QGroupBox):
         self._tabs.tabBar().setDrawBase(False)
         self._tabs.addTab(self._build_brand_tab(), "品牌")
         self._tabs.addTab(self._build_exif_tab(), "参数")
-        self._tabs.addTab(self._build_signature_tab(), "个人签名")
+        self._tabs.addTab(self._build_signature_tab(), "签名")
+        self._tabs.addTab(self._build_theme_tab(), "特色")
         self._tabs.setCurrentIndex(0)
         root.addWidget(self._tabs)
 
@@ -365,6 +368,195 @@ class WatermarkPanel(QGroupBox):
         lay.addLayout(common)
         return w
 
+    # ---------------- Theme Watermark Tab ----------------
+    def _build_theme_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(12, 16, 12, 12)
+        lay.setSpacing(11)
+
+        top_form = QFormLayout()
+        top_form.setSpacing(10)
+        self._cb_theme_style = QComboBox()
+        for label, key in THEME_STYLE_OPTIONS:
+            self._cb_theme_style.addItem(label, key)
+        self._cb_theme_style.currentIndexChanged.connect(self._on_theme_style_selected)
+        top_form.addRow("主题样式", self._cb_theme_style)
+        lay.addLayout(top_form)
+
+        self._theme_hint = QLabel("可在上方「样式预设」一键切换国家地理、35mm 胶片、电影字幕、美术馆展签、复古发光日期或取景器 HUD。")
+        self._theme_hint.setObjectName("infoPill")
+        self._theme_hint.setWordWrap(True)
+        lay.addWidget(self._theme_hint)
+
+        # Quick film stock chips (shown for film35mm)
+        self._film_chips_box = QWidget()
+        fc_grid = QGridLayout(self._film_chips_box)
+        fc_grid.setContentsMargins(0, 0, 0, 2)
+        fc_grid.setSpacing(6)
+        for idx, stock in enumerate(FILM_STOCK_PRESETS):
+            btn = QPushButton(stock)
+            btn.setObjectName("compactButton")
+            btn.clicked.connect(lambda _c=False, s=stock: self._apply_film_stock(s))
+            fc_grid.addWidget(btn, idx // 2, idx % 2)
+        lay.addWidget(self._film_chips_box)
+
+        self._theme_fields_box = QWidget()
+        tf = QFormLayout(self._theme_fields_box)
+        tf.setContentsMargins(0, 0, 0, 0)
+        tf.setSpacing(10)
+
+        self._lbl_theme_title = QLabel("主文案")
+        self._ed_theme_title = QLineEdit()
+        self._ed_theme_title.textChanged.connect(self._on_theme_changed)
+        tf.addRow(self._lbl_theme_title, self._ed_theme_title)
+
+        self._lbl_theme_sub = QLabel("副文案")
+        self._ed_theme_sub = QLineEdit()
+        self._ed_theme_sub.textChanged.connect(self._on_theme_changed)
+        tf.addRow(self._lbl_theme_sub, self._ed_theme_sub)
+
+        self._lbl_theme_num = QLabel("编号/时间")
+        self._ed_theme_num = QLineEdit()
+        self._ed_theme_num.textChanged.connect(self._on_theme_changed)
+        tf.addRow(self._lbl_theme_num, self._ed_theme_num)
+
+        self._col_theme_accent = ColorButton("#D4A359")
+        self._col_theme_accent.color_changed.connect(self._on_theme_changed)
+        tf.addRow("点缀配色", self._col_theme_accent)
+
+        self._sl_theme_op = AcrSlider(10.0, 100.0, 100.0, decimals=0, step=1.0, suffix="%")
+        self._sl_theme_op.value_changed.connect(self._on_theme_changed)
+        tf.addRow("不透明度", self._sl_theme_op)
+
+        self._chk_theme_exif = QCheckBox("自动附带 EXIF 拍摄参数")
+        self._chk_theme_exif.toggled.connect(self._on_theme_changed)
+        tf.addRow(self._chk_theme_exif)
+
+        self._chk_theme_sig = QCheckBox("附带个人签名（支持文字与 PNG 签名）")
+        self._chk_theme_sig.toggled.connect(self._on_theme_changed)
+        tf.addRow(self._chk_theme_sig)
+
+        self._chk_theme_quartz_in = QCheckBox("印在照片右下角（还原真实胶片机背）")
+        self._chk_theme_quartz_in.toggled.connect(self._on_theme_changed)
+        tf.addRow(self._chk_theme_quartz_in)
+
+        lay.addWidget(self._theme_fields_box)
+        lay.addStretch(1)
+        return w
+
+    def _refresh_theme_field_labels(self, style: str) -> None:
+        active = style != "none"
+        self._theme_hint.setVisible(not active)
+        self._theme_fields_box.setVisible(active)
+        self._film_chips_box.setVisible(style == "film35mm")
+        if not active:
+            return
+
+        # Default visibility
+        show_title = True
+        show_sub = True
+        show_num = False
+        show_exif = True
+        show_sig = False
+        show_quartz = False
+
+        if style == "natgeo":
+            self._lbl_theme_title.setText("刊头文字")
+            self._ed_theme_title.setPlaceholderText("默认 NATIONAL GEOGRAPHIC")
+            self._lbl_theme_sub.setText("地点年份")
+            self._ed_theme_sub.setPlaceholderText("如 YUNNAN, CHINA · 2026（留空自动取日期）")
+        elif style == "film35mm":
+            self._lbl_theme_title.setText("胶片型号")
+            self._ed_theme_title.setPlaceholderText("如 KODAK PORTRA 400")
+            self._lbl_theme_sub.setText("片边代码")
+            self._ed_theme_sub.setPlaceholderText("如 5052  EM 400")
+            self._lbl_theme_num.setText("胶片帧号")
+            self._ed_theme_num.setPlaceholderText("如 24A")
+            show_num = True
+        elif style == "cinema":
+            self._lbl_theme_title.setText("中文主字幕")
+            self._ed_theme_title.setPlaceholderText("输入电影中文字幕")
+            self._lbl_theme_sub.setText("英文副字幕")
+            self._ed_theme_sub.setPlaceholderText("输入英文副字幕（可选）")
+            self._lbl_theme_num.setText("录制时间码")
+            self._ed_theme_num.setPlaceholderText("如 00:14:28:12")
+            show_num = True
+        elif style == "museum":
+            self._lbl_theme_title.setText("作品标题")
+            self._ed_theme_title.setPlaceholderText("如 光影纪事 · 静谧时刻")
+            self._lbl_theme_sub.setText("补充说明")
+            self._ed_theme_sub.setPlaceholderText("无 EXIF 时显示的右侧副标题（可选）")
+            self._lbl_theme_num.setText("藏品编号")
+            self._ed_theme_num.setPlaceholderText("如 NO. 024")
+            show_num = True
+            show_sig = True
+        elif style == "quartz":
+            show_title = False
+            self._lbl_theme_sub.setText("日期文案")
+            self._ed_theme_sub.setPlaceholderText("留空自动读取 EXIF 日期（如 '26  12  29）")
+            show_exif = False
+            show_quartz = True
+        elif style == "viewfinder":
+            self._lbl_theme_title.setText("左上标识")
+            self._ed_theme_title.setPlaceholderText("如 [ RAW 14-BIT ]  ·  AF-S")
+            show_sub = False
+
+        self._lbl_theme_title.setVisible(show_title)
+        self._ed_theme_title.setVisible(show_title)
+        self._lbl_theme_sub.setVisible(show_sub)
+        self._ed_theme_sub.setVisible(show_sub)
+        self._lbl_theme_num.setVisible(show_num)
+        self._ed_theme_num.setVisible(show_num)
+        self._chk_theme_exif.setVisible(show_exif)
+        self._chk_theme_sig.setVisible(show_sig)
+        self._chk_theme_quartz_in.setVisible(show_quartz)
+
+    def _apply_film_stock(self, stock: str) -> None:
+        self._ed_theme_title.setText(stock)
+
+    def _on_theme_style_selected(self) -> None:
+        if self._syncing:
+            return
+        style = self._cb_theme_style.currentData() or "none"
+        th = self._cfg.theme
+        prev_style = th.style
+        th.style = style
+        defaults = {
+            "natgeo": ("NATIONAL GEOGRAPHIC", "CHINA · 2026", "", "#111111"),
+            "film35mm": ("KODAK PORTRA 400", "5052  EM 400", "24A", "#E79C3A"),
+            "cinema": ("山海与微风之间，时间慢了下来。", "BETWEEN MOUNTAINS AND BREEZE, TIME STANDS STILL.", "00:14:28:12", "#F3E8C8"),
+            "museum": ("光影纪事 · 静谧时刻", "", "NO. 024", "#9A855B"),
+            "quartz": ("", "", "", "#FF4A1C"),
+            "viewfinder": ("[ RAW 14-BIT ]  ·  AF-S", "", "", "#D4A359"),
+        }
+        if style != prev_style and style in defaults:
+            d_title, d_sub, d_num, d_col = defaults[style]
+            self._syncing = True
+            th.title, th.subtitle, th.frame_number, th.accent_color = d_title, d_sub, d_num, d_col
+            self._ed_theme_title.setText(d_title)
+            self._ed_theme_sub.setText(d_sub)
+            self._ed_theme_num.setText(d_num)
+            self._col_theme_accent.set_color(d_col, emit_signal=False)
+            self._syncing = False
+        self._refresh_theme_field_labels(style)
+        self.config_changed.emit()
+
+    def _on_theme_changed(self, *_args) -> None:
+        if self._syncing:
+            return
+        th = self._cfg.theme
+        th.style = self._cb_theme_style.currentData() or "none"
+        th.title = self._ed_theme_title.text()
+        th.subtitle = self._ed_theme_sub.text()
+        th.frame_number = self._ed_theme_num.text()
+        th.accent_color = self._col_theme_accent.color()
+        th.opacity = self._sl_theme_op.value() / 100.0
+        th.show_exif = self._chk_theme_exif.isChecked()
+        th.show_signature = self._chk_theme_sig.isChecked()
+        th.quartz_on_photo = self._chk_theme_quartz_in.isChecked()
+        self.config_changed.emit()
+
     def _populate_logo_combo(self) -> None:
         current = self._cb_brand_logo.currentData()
         self._cb_brand_logo.blockSignals(True)
@@ -388,6 +580,13 @@ class WatermarkPanel(QGroupBox):
             if idx >= 0:
                 combo.setCurrentIndex(idx)
         combo.blockSignals(False)
+
+    def select_theme_tab(self, active: bool) -> None:
+        """Auto-focus the '特色' tab when applying a theme preset, or return to '品牌' when leaving."""
+        if active:
+            self._tabs.setCurrentIndex(3)
+        elif self._tabs.currentIndex() == 3:
+            self._tabs.setCurrentIndex(0)
 
     def refresh_fonts(self) -> None:
         self._fm.rescan()
@@ -474,6 +673,28 @@ class WatermarkPanel(QGroupBox):
         self._sl_sig_op.set_value(cfg.signature.opacity * 100.0)
         self._sl_sig_ox.set_value(cfg.signature.offset_x_pct)
         self._sl_sig_oy.set_value(cfg.signature.offset_y_pct)
+
+        # Theme Watermark
+        th = cfg.theme
+        th_idx = self._cb_theme_style.findData(th.style or "none")
+        self._cb_theme_style.setCurrentIndex(max(0, th_idx))
+        self._ed_theme_title.setText(th.title)
+        self._ed_theme_sub.setText(th.subtitle)
+        self._ed_theme_num.setText(th.frame_number)
+        default_accent = {
+            "natgeo": "#111111",
+            "film35mm": "#E79C3A",
+            "cinema": "#F3E8C8",
+            "museum": "#9A855B",
+            "quartz": "#FF4A1C",
+            "viewfinder": "#D4A359",
+        }.get(th.style, "#D4A359")
+        self._col_theme_accent.set_color(th.accent_color or default_accent, emit_signal=False)
+        self._sl_theme_op.set_value(th.opacity * 100.0)
+        self._chk_theme_exif.setChecked(th.show_exif)
+        self._chk_theme_sig.setChecked(th.show_signature)
+        self._chk_theme_quartz_in.setChecked(th.quartz_on_photo)
+        self._refresh_theme_field_labels(th.style or "none")
 
         self._syncing = False
 

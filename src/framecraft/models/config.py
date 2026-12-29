@@ -63,6 +63,23 @@ WATERMARK_ORDER_OPTIONS: list[tuple[str, list[str]]] = [
     ("参数在上 → 品牌 → 签名", ["exif", "brand", "signature"]),
 ]
 
+THEME_STYLE_OPTIONS: list[tuple[str, str]] = [
+    ("无（自由组合）", "none"),
+    ("国家地理 · 经典黄框", "natgeo"),
+    ("胶片底片 · 35mm齿孔", "film35mm"),
+    ("电影宽幕 · 双语字幕", "cinema"),
+    ("美术馆签 · 藏品装裱", "museum"),
+    ("复古机背 · 发光日期", "quartz"),
+    ("取景暗框 · 光学标尺", "viewfinder"),
+]
+
+FILM_STOCK_PRESETS: list[str] = [
+    "KODAK PORTRA 400",
+    "FUJI PRO 400H",
+    "CINESTILL 800T",
+    "ILFORD HP5 PLUS",
+]
+
 
 def normalize_watermark_order(order: list[str] | tuple[str, ...] | None) -> list[str]:
     valid = [k for k in (order or []) if k in ("signature", "brand", "exif")]
@@ -153,6 +170,19 @@ class SignatureWatermarkConfig:
 
 
 @dataclass
+class ThemeWatermarkConfig:
+    style: Literal["none", "natgeo", "film35mm", "cinema", "museum", "quartz", "viewfinder"] = "none"
+    title: str = ""
+    subtitle: str = ""
+    frame_number: str = ""
+    accent_color: str = ""
+    show_exif: bool = True
+    show_signature: bool = True
+    quartz_on_photo: bool = True
+    opacity: float = 1.0
+
+
+@dataclass
 class ExportConfig:
     output_dir: str = ""
     format_mode: Literal["original", "jpg", "png", "tiff"] = "original"
@@ -170,6 +200,7 @@ class AppConfig:
     brand: BrandWatermarkConfig = field(default_factory=BrandWatermarkConfig)
     exif: ExifWatermarkConfig = field(default_factory=ExifWatermarkConfig)
     signature: SignatureWatermarkConfig = field(default_factory=SignatureWatermarkConfig)
+    theme: ThemeWatermarkConfig = field(default_factory=ThemeWatermarkConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     watermark_order: list[str] = field(default_factory=lambda: ["signature", "brand", "exif"])
 
@@ -187,6 +218,7 @@ class AppConfig:
             signature=SignatureWatermarkConfig(
                 **_filter_kwargs(SignatureWatermarkConfig, data.get("signature"))
             ),
+            theme=ThemeWatermarkConfig(**_filter_kwargs(ThemeWatermarkConfig, data.get("theme"))),
             export=ExportConfig(**_filter_kwargs(ExportConfig, data.get("export"))),
             watermark_order=normalize_watermark_order(data.get("watermark_order")),
         )
@@ -224,17 +256,19 @@ class AppConfig:
         self.brand = fresh.brand
         self.exif = fresh.exif
         self.signature = fresh.signature
+        self.theme = fresh.theme
         self.export = fresh.export
         self.watermark_order = list(fresh.watermark_order)
 
 
 def extract_visual_dict(cfg: AppConfig) -> dict[str, Any]:
-    """Snapshot only visual styling fields (frame, watermarks, order) for per-photo overrides."""
+    """Snapshot only visual styling fields (frame, watermarks, theme, order) for per-photo overrides."""
     return {
         "frame": asdict(cfg.frame),
         "brand": asdict(cfg.brand),
         "exif": asdict(cfg.exif),
         "signature": asdict(cfg.signature),
+        "theme": asdict(cfg.theme),
         "watermark_order": normalize_watermark_order(cfg.watermark_order),
     }
 
@@ -249,6 +283,7 @@ def resolve_photo_config(photo, global_cfg: AppConfig) -> AppConfig:
         brand=BrandWatermarkConfig(**_filter_kwargs(BrandWatermarkConfig, ov.get("brand"))),
         exif=ExifWatermarkConfig(**_filter_kwargs(ExifWatermarkConfig, ov.get("exif"))),
         signature=SignatureWatermarkConfig(**_filter_kwargs(SignatureWatermarkConfig, ov.get("signature"))),
+        theme=ThemeWatermarkConfig(**_filter_kwargs(ThemeWatermarkConfig, ov.get("theme"))),
         export=ExportConfig(**asdict(global_cfg.export)),
         watermark_order=normalize_watermark_order(ov.get("watermark_order")),
     )

@@ -260,7 +260,9 @@ class BatchExportDialog(QDialog):
 
         eff_cfg = resolve_photo_config(photo, self._config)
         try:
-            layout = compute_frame_margins(photo.width, photo.height, eff_cfg.frame)
+            layout = compute_frame_margins(
+                photo.width, photo.height, eff_cfg.frame, theme_style=eff_cfg.theme.style
+            )
             stamps = self._renderer.render_watermark_stamps(photo, layout, eff_cfg)
         except Exception as exc:
             self._handle_result(ExportResult(source=photo.path, output=None, ok=False, message=str(exc)))

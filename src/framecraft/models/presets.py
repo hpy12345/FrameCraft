@@ -16,10 +16,20 @@ from framecraft.models.config import (
     ExifWatermarkConfig,
     FrameConfig,
     SignatureWatermarkConfig,
+    ThemeWatermarkConfig,
     _filter_kwargs,
     normalize_watermark_order,
 )
 from framecraft.paths import get_presets_path
+
+DEFAULT_GALLERY_PRESET_NAME = "默认画廊 · 顶标底签"
+
+# Legacy built-in names mapped to unified v2.4 names so user customizations are 100% preserved untouched
+_BUILTIN_NAME_ALIASES: dict[str, str] = {
+    "默认画廊 · 顶图标底签名": DEFAULT_GALLERY_PRESET_NAME,
+    "毛玻璃暗房 · 沉浸光影": "毛玻璃框 · 沉浸光影",
+    "拍立得宽底 · 叙事胶片": "拍立得框 · 宽底叙事",
+}
 
 
 @dataclass
@@ -29,6 +39,7 @@ class StylePreset:
     brand: dict[str, Any]
     exif: dict[str, Any]
     signature: dict[str, Any]
+    theme: dict[str, Any] | None = None
     watermark_order: list[str] | None = None
     is_builtin: bool = False
     is_modified: bool = False
@@ -41,6 +52,7 @@ class StylePreset:
         config.signature = SignatureWatermarkConfig(
             **_filter_kwargs(SignatureWatermarkConfig, self.signature)
         )
+        config.theme = ThemeWatermarkConfig(**_filter_kwargs(ThemeWatermarkConfig, self.theme))
         config.watermark_order = normalize_watermark_order(self.watermark_order)
 
     @classmethod
@@ -57,6 +69,7 @@ class StylePreset:
             brand=asdict(config.brand),
             exif=asdict(config.exif),
             signature=asdict(config.signature),
+            theme=asdict(config.theme),
             watermark_order=normalize_watermark_order(config.watermark_order),
             is_builtin=is_builtin,
             is_modified=is_modified,
@@ -64,96 +77,182 @@ class StylePreset:
 
 
 def build_builtin_presets() -> list[StylePreset]:
-    # 1. Default gallery: Top Brand Icon + Bottom Signature
-    p1 = AppConfig()
-    p1.brand.enabled = True
-    p1.brand.anchor = "frame_top_center"
-    p1.exif.enabled = False
-    p1.signature.enabled = True
-    p1.signature.anchor = "frame_bottom_center"
+    # 1. 默认画廊（保留原有默认画廊设置，绝不改动出厂与用户自定义参数）
+    p_default = AppConfig()
+    p_default.brand.enabled = True
+    p_default.brand.anchor = "frame_top_center"
+    p_default.exif.enabled = False
+    p_default.signature.enabled = True
+    p_default.signature.anchor = "frame_bottom_center"
+    p_default.theme.style = "none"
 
-    # 2. Gallery Camera Specs: Top Brand + Bottom Montserrat Specs
-    p2 = AppConfig()
-    p2.brand.enabled = True
-    p2.brand.anchor = "frame_top_center"
-    p2.exif.enabled = True
-    p2.exif.anchor = "frame_bottom_center"
-    p2.exif.letter_spacing_pct = 106.0
-    p2.exif.separator = "   "
-    p2.signature.enabled = False
+    # 2. 国家地理 · 经典黄框
+    p_natgeo = AppConfig()
+    p_natgeo.frame.enabled = True
+    p_natgeo.frame.style = "solid"
+    p_natgeo.frame.mode = "adaptive"
+    p_natgeo.frame.color = "#FFCC00"
+    p_natgeo.frame.inner_style = "hairline"
+    p_natgeo.brand.enabled = False
+    p_natgeo.exif.enabled = False
+    p_natgeo.signature.enabled = False
+    p_natgeo.theme = ThemeWatermarkConfig(
+        style="natgeo",
+        title="NATIONAL GEOGRAPHIC",
+        subtitle="CHINA · 2026",
+        accent_color="#111111",
+        show_exif=True,
+    )
 
-    # 3. Full gallery: Top Brand + Bottom Specs + Bottom-Right Signature
-    p3 = AppConfig()
-    p3.brand.enabled = True
-    p3.brand.anchor = "frame_top_center"
-    p3.exif.enabled = True
-    p3.exif.anchor = "frame_bottom_center"
-    p3.signature.enabled = True
-    p3.signature.anchor = "frame_bottom_right"
+    # 3. 胶片底片 · 35mm齿孔
+    p_film = AppConfig()
+    p_film.frame.enabled = True
+    p_film.frame.style = "solid"
+    p_film.frame.mode = "adaptive"
+    p_film.frame.color = "#0E0C0B"
+    p_film.frame.inner_style = "none"
+    p_film.brand.enabled = False
+    p_film.exif.enabled = False
+    p_film.signature.enabled = False
+    p_film.theme = ThemeWatermarkConfig(
+        style="film35mm",
+        title="KODAK PORTRA 400",
+        subtitle="5052  EM 400",
+        frame_number="24A",
+        accent_color="#E79C3A",
+        show_exif=True,
+    )
 
-    # 4. Cinema dark frame
-    p4 = AppConfig()
-    p4.frame.color = "#0E0D0C"
-    p4.brand.enabled = True
-    p4.brand.anchor = "frame_top_center"
-    p4.brand.color = "#F2F0EC"
-    p4.exif.enabled = False
-    p4.exif.color = "#D8D4CC"
-    p4.signature.enabled = True
-    p4.signature.anchor = "frame_bottom_center"
-    p4.signature.color = "#F2F0EC"
+    # 4. 电影宽幕 · 双语字幕
+    p_cinema = AppConfig()
+    p_cinema.frame.enabled = True
+    p_cinema.frame.style = "solid"
+    p_cinema.frame.mode = "adaptive"
+    p_cinema.frame.color = "#050507"
+    p_cinema.frame.inner_style = "none"
+    p_cinema.brand.enabled = False
+    p_cinema.exif.enabled = False
+    p_cinema.signature.enabled = False
+    p_cinema.theme = ThemeWatermarkConfig(
+        style="cinema",
+        title="山海与微风之间，时间慢了下来。",
+        subtitle="BETWEEN MOUNTAINS AND BREEZE, TIME STANDS STILL.",
+        frame_number="00:14:28:12",
+        accent_color="#F3E8C8",
+        show_exif=True,
+    )
 
-    # 5. Signature only
-    p5 = AppConfig()
-    p5.brand.enabled = False
-    p5.exif.enabled = False
-    p5.signature.enabled = True
-    p5.signature.anchor = "frame_bottom_right"
-    p5.signature.scale_pct = 3.4
+    # 5. 美术馆签 · 藏品装裱
+    p_museum = AppConfig()
+    p_museum.frame.enabled = True
+    p_museum.frame.style = "solid"
+    p_museum.frame.mode = "adaptive"
+    p_museum.frame.color = "#F4F1EA"
+    p_museum.frame.inner_style = "shadow"
+    p_museum.brand.enabled = False
+    p_museum.exif.enabled = False
+    p_museum.signature.enabled = False
+    p_museum.theme = ThemeWatermarkConfig(
+        style="museum",
+        title="光影纪事 · 静谧时刻",
+        subtitle="",
+        frame_number="NO. 024",
+        accent_color="#9A855B",
+        show_exif=True,
+        show_signature=True,
+    )
 
-    # 6. Frosted-glass ambient blur darkroom (v2.0)
-    p6 = AppConfig()
-    p6.frame.style = "blur"
-    p6.frame.mode = "adaptive"
-    p6.frame.inner_style = "shadow"
-    p6.frame.blur_radius = 36.0
-    p6.frame.blur_dim_pct = -22.0
-    p6.brand.enabled = True
-    p6.brand.anchor = "frame_top_center"
-    p6.brand.color = "#F4F2ED"
-    p6.exif.enabled = True
-    p6.exif.anchor = "frame_bottom_center"
-    p6.exif.color = "#ECE8E0"
-    p6.exif.letter_spacing_pct = 106.0
-    p6.signature.enabled = True
-    p6.signature.anchor = "frame_bottom_right"
-    p6.signature.color = "#F4F2ED"
+    # 6. 复古机背 · 发光日期
+    p_quartz = AppConfig()
+    p_quartz.frame.enabled = True
+    p_quartz.frame.style = "solid"
+    p_quartz.frame.mode = "custom"
+    p_quartz.frame.color = "#F2EDE2"
+    p_quartz.frame.inner_style = "none"
+    p_quartz.frame.custom_unit = "percent"
+    p_quartz.frame.custom_left = 2.8
+    p_quartz.frame.custom_right = 2.8
+    p_quartz.frame.custom_top = 4.0
+    p_quartz.frame.custom_bottom = 4.0
+    p_quartz.brand.enabled = False
+    p_quartz.exif.enabled = False
+    p_quartz.signature.enabled = False
+    p_quartz.theme = ThemeWatermarkConfig(
+        style="quartz",
+        title="",
+        subtitle="",
+        accent_color="#FF4A1C",
+        quartz_on_photo=True,
+    )
 
-    # 7. Polaroid wide-chin film gallery (v2.0)
-    p7 = AppConfig()
-    p7.frame.style = "solid"
-    p7.frame.color = "#EFE9DC"
-    p7.frame.mode = "polaroid"
-    p7.frame.inner_style = "hairline"
-    p7.brand.enabled = True
-    p7.brand.anchor = "frame_bottom_left"
-    p7.brand.color = "#1A1A1A"
-    p7.exif.enabled = True
-    p7.exif.anchor = "frame_bottom_center"
-    p7.exif.color = "#2A2A2A"
-    p7.exif.letter_spacing_pct = 106.0
-    p7.signature.enabled = True
-    p7.signature.anchor = "frame_bottom_right"
-    p7.signature.color = "#1A1A1A"
+    # 7. 取景暗框 · 光学标尺
+    p_hud = AppConfig()
+    p_hud.frame.enabled = True
+    p_hud.frame.style = "solid"
+    p_hud.frame.mode = "adaptive"
+    p_hud.frame.color = "#0B0C0F"
+    p_hud.frame.inner_style = "none"
+    p_hud.brand.enabled = False
+    p_hud.exif.enabled = False
+    p_hud.signature.enabled = False
+    p_hud.theme = ThemeWatermarkConfig(
+        style="viewfinder",
+        title="[ RAW 14-BIT ]  ·  AF-S",
+        subtitle="",
+        accent_color="#D4A359",
+        show_exif=True,
+    )
+
+    # 8. 毛玻璃框 · 沉浸光影（与上述均不重合，保留并优化质感）
+    p_blur = AppConfig()
+    p_blur.frame.enabled = True
+    p_blur.frame.style = "blur"
+    p_blur.frame.mode = "adaptive"
+    p_blur.frame.inner_style = "shadow"
+    p_blur.frame.blur_radius = 38.0
+    p_blur.frame.blur_dim_pct = -24.0
+    p_blur.brand.enabled = True
+    p_blur.brand.anchor = "frame_top_center"
+    p_blur.brand.color = "#F4F2ED"
+    p_blur.exif.enabled = True
+    p_blur.exif.anchor = "frame_bottom_center"
+    p_blur.exif.color = "#ECE8E0"
+    p_blur.exif.letter_spacing_pct = 108.0
+    p_blur.signature.enabled = True
+    p_blur.signature.anchor = "frame_bottom_right"
+    p_blur.signature.color = "#F4F2ED"
+    p_blur.theme.style = "none"
+
+    # 9. 拍立得框 · 宽底叙事（与上述均不重合，保留并优化经典宽底排布）
+    p_polaroid = AppConfig()
+    p_polaroid.frame.enabled = True
+    p_polaroid.frame.style = "solid"
+    p_polaroid.frame.color = "#EFE9DC"
+    p_polaroid.frame.mode = "polaroid"
+    p_polaroid.frame.inner_style = "hairline"
+    p_polaroid.brand.enabled = True
+    p_polaroid.brand.anchor = "frame_bottom_left"
+    p_polaroid.brand.color = "#1A1A1A"
+    p_polaroid.exif.enabled = True
+    p_polaroid.exif.anchor = "frame_bottom_center"
+    p_polaroid.exif.color = "#3A3630"
+    p_polaroid.exif.letter_spacing_pct = 108.0
+    p_polaroid.signature.enabled = True
+    p_polaroid.signature.anchor = "frame_bottom_right"
+    p_polaroid.signature.color = "#1A1A1A"
+    p_polaroid.signature.scale_pct = 3.5
+    p_polaroid.theme.style = "none"
 
     return [
-        StylePreset.from_config("默认画廊 · 顶图标底签名", p1, is_builtin=True),
-        StylePreset.from_config("影像参数 · 顶图标底参数", p2, is_builtin=True),
-        StylePreset.from_config("全信息画廊", p3, is_builtin=True),
-        StylePreset.from_config("电影暗调", p4, is_builtin=True),
-        StylePreset.from_config("毛玻璃暗房 · 沉浸光影", p6, is_builtin=True),
-        StylePreset.from_config("拍立得宽底 · 叙事胶片", p7, is_builtin=True),
-        StylePreset.from_config("纯签名印记", p5, is_builtin=True),
+        StylePreset.from_config(DEFAULT_GALLERY_PRESET_NAME, p_default, is_builtin=True),
+        StylePreset.from_config("国家地理 · 经典黄框", p_natgeo, is_builtin=True),
+        StylePreset.from_config("胶片底片 · 35mm齿孔", p_film, is_builtin=True),
+        StylePreset.from_config("电影宽幕 · 双语字幕", p_cinema, is_builtin=True),
+        StylePreset.from_config("美术馆签 · 藏品装裱", p_museum, is_builtin=True),
+        StylePreset.from_config("复古机背 · 发光日期", p_quartz, is_builtin=True),
+        StylePreset.from_config("取景暗框 · 光学标尺", p_hud, is_builtin=True),
+        StylePreset.from_config("毛玻璃框 · 沉浸光影", p_blur, is_builtin=True),
+        StylePreset.from_config("拍立得框 · 宽底叙事", p_polaroid, is_builtin=True),
     ]
 
 
@@ -192,20 +291,26 @@ class PresetManager:
             try:
                 if not isinstance(item, dict) or not item.get("name"):
                     continue
-                name = str(item["name"]).strip()
-                if not name:
+                raw_name = str(item["name"]).strip()
+                if not raw_name:
                     continue
+                name = _BUILTIN_NAME_ALIASES.get(raw_name, raw_name)
                 frame = item.get("frame") if isinstance(item.get("frame"), dict) else {}
                 brand = item.get("brand") if isinstance(item.get("brand"), dict) else {}
                 exif = item.get("exif") if isinstance(item.get("exif"), dict) else {}
                 signature = item.get("signature") if isinstance(item.get("signature"), dict) else {}
+                theme = item.get("theme") if isinstance(item.get("theme"), dict) else None
                 if name in builtin_names:
+                    # Prefer exact new name over legacy alias if both ever coexist
+                    if name in self._builtin_overrides and raw_name != name:
+                        continue
                     self._builtin_overrides[name] = StylePreset(
                         name=name,
                         frame=frame,
                         brand=brand,
                         exif=exif,
                         signature=signature,
+                        theme=theme,
                         watermark_order=item.get("watermark_order"),
                         is_builtin=True,
                         is_modified=True,
@@ -218,6 +323,7 @@ class PresetManager:
                             brand=brand,
                             exif=exif,
                             signature=signature,
+                            theme=theme,
                             watermark_order=item.get("watermark_order"),
                             is_builtin=False,
                             is_modified=False,
@@ -246,6 +352,7 @@ class PresetManager:
                 "brand": p.brand,
                 "exif": p.exif,
                 "signature": p.signature,
+                "theme": p.theme if isinstance(p.theme, dict) else asdict(ThemeWatermarkConfig()),
                 "watermark_order": normalize_watermark_order(p.watermark_order),
             }
             for p in all_saved
@@ -271,14 +378,15 @@ class PresetManager:
         return [*merged_builtins, *self._customs]
 
     def get_by_name(self, name: str) -> StylePreset | None:
+        canonical = _BUILTIN_NAME_ALIASES.get(name, name)
         for p in self.list_presets():
-            if p.name == name:
+            if p.name == canonical:
                 return p
         return None
 
     def save_preset(self, name: str, config: AppConfig) -> StylePreset:
         """Save or update ANY preset (both built-in and custom presets can be modified and saved!)."""
-        clean = name.strip()
+        clean = _BUILTIN_NAME_ALIASES.get(name.strip(), name.strip())
         if not clean:
             raise ValueError("样式名称不能为空")
         if clean in self._builtin_names():
@@ -303,10 +411,11 @@ class PresetManager:
 
     def reset_builtin(self, name: str) -> StylePreset | None:
         """Restore a modified built-in preset back to its factory defaults."""
-        if name in self._builtin_overrides:
-            self._builtin_overrides.pop(name, None)
+        canonical = _BUILTIN_NAME_ALIASES.get(name, name)
+        if canonical in self._builtin_overrides:
+            self._builtin_overrides.pop(canonical, None)
             self._save()
-        return self.get_by_name(name)
+        return self.get_by_name(canonical)
 
     def delete_custom(self, name: str) -> bool:
         for i, existing in enumerate(self._customs):

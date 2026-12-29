@@ -49,7 +49,7 @@ from framecraft.models.config import (
     resolve_photo_config,
 )
 from framecraft.models.photo_item import PhotoItem
-from framecraft.models.presets import PresetManager, StylePreset
+from framecraft.models.presets import DEFAULT_GALLERY_PRESET_NAME, PresetManager, StylePreset
 from framecraft.paths import get_app_icon_path
 from framecraft.ui.panels.export_panel import BatchExportDialog, ExportPanel
 from framecraft.ui.panels.frame_panel import FramePanel
@@ -348,6 +348,7 @@ class MainWindow(QMainWindow):
         self._cfg = cfg
         self._preset_bar.set_config(cfg)
         self._frame_panel.sync_from_config(cfg.frame)
+        self._frame_panel.update_photo_readout(self._current_photo(), cfg.theme.style)
         self._watermark_panel.sync_from_config(cfg)
         self._status_font.setText(f"签名字体：{cfg.signature.font_family}")
 
@@ -639,7 +640,7 @@ class MainWindow(QMainWindow):
             self._bind_active_config(self._global_cfg)
         self._sync_scope_ui()
 
-        self._frame_panel.update_photo_readout(photo)
+        self._frame_panel.update_photo_readout(photo, self._active_cfg.theme.style)
         self._watermark_panel.set_current_photo(photo)
         self._export_panel.update_filename_preview(photo)
         self._request_photo_preview(photo, reset_fit=reset_fit)
@@ -661,7 +662,13 @@ class MainWindow(QMainWindow):
         if thumb_pm is not None and not thumb_pm.isNull():
             pw, ph = _preview_target_size(photo, PREVIEW_MAX_EDGE)
             p_scale = pw / float(max(1, photo.width))
-            layout = compute_frame_margins(pw, ph, self._active_cfg.frame, preview_scale=p_scale)
+            layout = compute_frame_margins(
+                pw,
+                ph,
+                self._active_cfg.frame,
+                preview_scale=p_scale,
+                theme_style=self._active_cfg.theme.style,
+            )
             stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._active_cfg)
             bg_pm = self._get_preview_blur_bg(key, thumb_pm, layout)
             self._canvas.set_base_photo_pixmap(thumb_pm)
@@ -738,7 +745,13 @@ class MainWindow(QMainWindow):
             src_for_blur = thumb_pm
         try:
             p_scale = pw / float(max(1, photo.width))
-            layout = compute_frame_margins(pw, ph, self._active_cfg.frame, preview_scale=p_scale)
+            layout = compute_frame_margins(
+                pw,
+                ph,
+                self._active_cfg.frame,
+                preview_scale=p_scale,
+                theme_style=self._active_cfg.theme.style,
+            )
             stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._active_cfg)
             bg_pm = self._get_preview_blur_bg(key, src_for_blur, layout)
             self._canvas.update_scene_layers(
@@ -759,12 +772,15 @@ class MainWindow(QMainWindow):
         self._ensure_default_fonts(self._active_cfg)
         self._persist_active_override_if_needed()
         self._frame_panel.sync_from_config(self._active_cfg.frame)
+        self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
         self._watermark_panel.sync_from_config(self._active_cfg)
+        self._watermark_panel.select_theme_tab(self._active_cfg.theme.style != "none")
         self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         self._refresh_scene_overlay(reset_fit=False)
 
     def _on_config_changed(self) -> None:
         self._persist_active_override_if_needed()
+        self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
         self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         if not self._overlay_timer.isActive():
             self._overlay_timer.start()
@@ -775,7 +791,12 @@ class MainWindow(QMainWindow):
             self._export_panel.update_filename_preview(photo)
 
     def _update_status_for_photo(self, photo: PhotoItem) -> None:
-        real_layout = compute_frame_margins(photo.width, photo.height, self._active_cfg.frame)
+        real_layout = compute_frame_margins(
+            photo.width,
+            photo.height,
+            self._active_cfg.frame,
+            theme_style=self._active_cfg.theme.style,
+        )
         exif_desc = photo.exif.brand_display or "无品牌EXIF"
         self._status_photo.setText(
             f"{photo.display_name}  |  原图 {photo.width}×{photo.height} ({photo.aspect_label}) "
@@ -806,7 +827,7 @@ class MainWindow(QMainWindow):
         self._bind_active_config(self._global_cfg)
         self._sync_scope_ui()
         self._export_panel.sync_from_config(self._global_cfg.export)
-        self._preset_bar.refresh("默认画廊 · 顶图标底签名")
+        self._preset_bar.refresh(DEFAULT_GALLERY_PRESET_NAME)
         self._refresh_scene_overlay(reset_fit=False)
 
     def _start_batch_export(self) -> None:

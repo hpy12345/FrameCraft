@@ -38,6 +38,7 @@ from framecraft.core.logo_manager import (
     is_dark_hex_color,
     resolve_brand_logo,
 )
+from framecraft.core.theme_renderer import render_theme_pil_stamps, render_theme_qimage_stamps
 from framecraft.models.config import AppConfig, FrameConfig, normalize_watermark_order
 from framecraft.models.photo_item import PhotoItem
 
@@ -658,7 +659,9 @@ def compose_full_resolution_with_stamps(
         return _compose_full_16bit_tiff_with_stamps(photo, config, layout, stamps)
 
     src_img, icc_bytes, bit_depth = load_source_image_8bit(photo.path)
-    actual_layout = compute_frame_margins(src_img.width, src_img.height, config.frame)
+    actual_layout = compute_frame_margins(
+        src_img.width, src_img.height, config.frame, theme_style=config.theme.style
+    )
     use_icc = icc_bytes if config.export.preserve_icc else None
 
     is_rgba = src_img.mode == "RGBA"
@@ -711,7 +714,7 @@ def _compose_full_16bit_tiff_with_stamps(
     channels = arr.shape[2]
     is_rgba = channels == 4
 
-    actual_layout = compute_frame_margins(w, h, config.frame)
+    actual_layout = compute_frame_margins(w, h, config.frame, theme_style=config.theme.style)
     if config.frame.enabled and config.frame.style == "blur":
         step = max(1, max(h, w) // 480)
         sub8 = np.clip(np.round(arr[::step, ::step, :3].astype(np.float32) / 257.0), 0, 255).astype(np.uint8)
@@ -1037,8 +1040,13 @@ class PhotoRenderer:
         config: AppConfig,
     ) -> list[PreviewPixmapStamp]:
         """Ultra-fast (<1 ms) direct Qt QPixmap stamp generator for 120-FPS slider dragging."""
-        placed = self._compute_positioned_items(photo, layout, config)
         out: list[PreviewPixmapStamp] = []
+        for qimg, tx, ty in render_theme_qimage_stamps(
+            photo, layout, config, self.font_manager, _get_cached_png_qimage
+        ):
+            out.append(PreviewPixmapStamp(pixmap=QPixmap.fromImage(qimg), x=float(tx), y=float(ty), scale=1.0))
+
+        placed = self._compute_positioned_items(photo, layout, config)
         for item, x, y in placed:
             # Render 2x crisp QPixmap so zooming into 100%-200% in QGraphicsView stays razor sharp,
             # with zero Python/PIL/numpy memory copy!
@@ -1063,8 +1071,13 @@ class PhotoRenderer:
         config: AppConfig,
     ) -> list[WatermarkStamp]:
         """Render tight PIL RGBA stamps on the main thread for full-resolution Pillow/numpy export."""
-        placed = self._compute_positioned_items(photo, layout, config)
         stamps: list[WatermarkStamp] = []
+        for pil_img, tx, ty in render_theme_pil_stamps(
+            photo, layout, config, self.font_manager, _get_cached_png_qimage
+        ):
+            stamps.append(WatermarkStamp(image=pil_img, x=tx, y=ty))
+
+        placed = self._compute_positioned_items(photo, layout, config)
         for item, x, y in placed:
             ss = 2 if item.height < 140 else 1
             qimg, target_w, target_h, pad = self._rasterize_item_qimage(item, ss=ss)
@@ -1224,7 +1237,13 @@ class PhotoRenderer:
         """Headless/test preview helper returning composited PIL image."""
         base_img, _ = self._get_preview_base(photo, max_edge)
         p_scale = base_img.width / float(max(1, photo.width))
-        layout = compute_frame_margins(base_img.width, base_img.height, config.frame, preview_scale=p_scale)
+        layout = compute_frame_margins(
+            base_img.width,
+            base_img.height,
+            config.frame,
+            preview_scale=p_scale,
+            theme_style=config.theme.style,
+        )
         stamps = self.render_watermark_stamps(photo, layout, config)
         return (
             compose_preview_with_stamps(base_img, layout, config.frame.color, stamps, frame_cfg=config.frame),
@@ -1236,7 +1255,7 @@ class PhotoRenderer:
         photo: PhotoItem,
         config: AppConfig,
     ) -> RenderedFullImage:
-        layout = compute_frame_margins(photo.width, photo.height, config.frame)
+        layout = compute_frame_margins(photo.width, photo.height, config.frame, theme_style=config.theme.style)
         stamps = self.render_watermark_stamps(photo, layout, config)
         return compose_full_resolution_with_stamps(photo, config, layout, stamps)
 

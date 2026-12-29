@@ -63,6 +63,7 @@ def compute_frame_margins(
     cfg: FrameConfig,
     *,
     preview_scale: float = 1.0,
+    theme_style: str = "none",
 ) -> FrameLayout:
     """Compute exact integer expansion margins in pixels for given photo dimensions.
 
@@ -85,6 +86,79 @@ def compute_frame_margins(
         )
 
     if cfg.mode == "adaptive":
+        short_side = min(width, height)
+        if theme_style == "natgeo":
+            side = max(1, round(short_side * 0.068))
+            bottom = max(1, round(short_side * 0.138))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=side,
+                bottom=bottom,
+                canvas_w=width + side * 2,
+                canvas_h=height + side + bottom,
+                matched_ratio_name="国家地理黄框",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((side + bottom) / height) * 100.0,
+            )
+        if theme_style == "film35mm":
+            side = max(1, round(short_side * 0.036))
+            band = max(1, round(short_side * 0.148))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=band,
+                bottom=band,
+                canvas_w=width + side * 2,
+                canvas_h=height + band * 2,
+                matched_ratio_name="35mm胶片齿孔",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((band * 2) / height) * 100.0,
+            )
+        if theme_style == "cinema":
+            band = max(1, round(short_side * 0.145))
+            return FrameLayout(
+                left=0,
+                right=0,
+                top=band,
+                bottom=band,
+                canvas_w=width,
+                canvas_h=height + band * 2,
+                matched_ratio_name="电影宽银幕",
+                total_w_pct=0.0,
+                total_h_pct=((band * 2) / height) * 100.0,
+            )
+        if theme_style == "museum":
+            side = max(1, round(short_side * 0.092))
+            top = max(1, round(short_side * 0.082))
+            bottom = max(1, round(short_side * 0.195))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=top,
+                bottom=bottom,
+                canvas_w=width + side * 2,
+                canvas_h=height + top + bottom,
+                matched_ratio_name="美术馆装裱",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((top + bottom) / height) * 100.0,
+            )
+        if theme_style == "viewfinder":
+            side = max(1, round(short_side * 0.064))
+            top = max(1, round(short_side * 0.078))
+            bottom = max(1, round(short_side * 0.128))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=top,
+                bottom=bottom,
+                canvas_w=width + side * 2,
+                canvas_h=height + top + bottom,
+                matched_ratio_name="取景器暗框",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((top + bottom) / height) * 100.0,
+            )
+
         left = round(width * (spec.total_w_pct / 2.0))
         right = left
         top = round(height * (spec.total_h_pct / 2.0))

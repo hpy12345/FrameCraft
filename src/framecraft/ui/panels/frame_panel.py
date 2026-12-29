@@ -48,6 +48,7 @@ class FramePanel(QGroupBox):
         self.setChecked(cfg.enabled)
         self._cfg = cfg
         self._current_photo: PhotoItem | None = None
+        self._theme_style: str = "none"
         self._syncing = False
         self._preset_buttons: list[tuple[str, QPushButton]] = []
 
@@ -284,13 +285,15 @@ class FramePanel(QGroupBox):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
-    def update_photo_readout(self, photo: PhotoItem | None) -> None:
+    def update_photo_readout(self, photo: PhotoItem | None, theme_style: str | None = None) -> None:
         self._current_photo = photo
+        if theme_style is not None:
+            self._theme_style = theme_style
         if photo is None:
             self._ratio_pill.setText("当前匹配：导入照片后自动识别")
             self._dim_label.setText("输出尺寸：—")
             return
-        layout = compute_frame_margins(photo.width, photo.height, self._cfg)
+        layout = compute_frame_margins(photo.width, photo.height, self._cfg, theme_style=self._theme_style)
         self._ratio_pill.setText(
             f"当前匹配：{layout.matched_ratio_name}（宽 +{layout.total_w_pct:.1f}% / 高 +{layout.total_h_pct:.1f}%）"
         )

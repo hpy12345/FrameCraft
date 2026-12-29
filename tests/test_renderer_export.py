@@ -314,17 +314,17 @@ def test_presets_editable_builtin_and_restorable(tmp_path: Path):
     pm = PresetManager(path=pfile)
     names = [p.name for p in pm.list_presets()]
     assert not any("经典底栏" in n for n in names)
-    assert names[0] == "默认画廊 · 顶图标底签名"
+    assert names[0] == "默认画廊 · 顶标底签"
 
     # Modify built-in preset and verify persistence across reload
     cfg = AppConfig()
     cfg.frame.color = "#EFE9DC"
     cfg.signature.scale_pct = 4.2
-    saved = pm.save_preset("默认画廊 · 顶图标底签名", cfg)
+    saved = pm.save_preset("默认画廊 · 顶标底签", cfg)
     assert saved.is_builtin is True and saved.is_modified is True
 
     pm2 = PresetManager(path=pfile)
-    reloaded = pm2.get_by_name("默认画廊 · 顶图标底签名")
+    reloaded = pm2.get_by_name("默认画廊 · 顶标底签")
     assert reloaded is not None and reloaded.is_modified is True
     out_cfg = AppConfig()
     reloaded.apply_to(out_cfg)
@@ -332,7 +332,7 @@ def test_presets_editable_builtin_and_restorable(tmp_path: Path):
     assert abs(out_cfg.signature.scale_pct - 4.2) < 1e-6
 
     # Restore built-in preset back to factory default
-    restored = pm2.reset_builtin("默认画廊 · 顶图标底签名")
+    restored = pm2.reset_builtin("默认画廊 · 顶标底签")
     assert restored is not None and restored.is_modified is False
     restored.apply_to(out_cfg)
     assert out_cfg.frame.color == "#F4F2ED"
@@ -614,8 +614,8 @@ def test_v2_polaroid_wide_chin_layout_and_presets(tmp_path: Path):
 
     pm = PresetManager(path=tmp_path / "p_v2.json")
     names = [p.name for p in pm.list_presets()]
-    assert "毛玻璃暗房 · 沉浸光影" in names
-    assert "拍立得宽底 · 叙事胶片" in names
+    assert "毛玻璃框 · 沉浸光影" in names
+    assert "拍立得框 · 宽底叙事" in names
 
 
 def test_watermark_stack_order_default_signature_above_exif_and_configurable(tmp_path: Path, font_manager: FontManager):
@@ -862,3 +862,122 @@ def test_preset_persistence_safety_and_non_destructive_seeding(tmp_path: Path):
     (new_dir / "presets.json").write_text('[{"name":"当前目录最新预设"}]', encoding="utf-8")
     _seed_missing_user_files(new_dir, old_dir)
     assert (new_dir / "presets.json").read_text(encoding="utf-8") == '[{"name":"当前目录最新预设"}]'
+
+
+def test_legacy_default_gallery_preset_migrates_untouched(tmp_path: Path):
+    """User's saved '默认画廊 · 顶图标底签名' must seamlessly map to '默认画廊 · 顶标底签' with all custom values intact."""
+    import json
+
+    pfile = tmp_path / "presets.json"
+    legacy_payload = [
+        {
+            "name": "默认画廊 · 顶图标底签名",
+            "frame": {"enabled": True, "color": "#F4F2ED", "blur_radius": 40.0},
+            "brand": {"enabled": True, "logo_choice": "nikon", "scale_pct": 2.5},
+            "exif": {"enabled": False},
+            "signature": {
+                "enabled": True,
+                "mode": "image",
+                "image_path": "F:/摄影/水印_王羲之.png",
+                "scale_pct": 2.5,
+            },
+        },
+        {
+            "name": "影像参数 · 顶图标底参数",
+            "frame": {"enabled": True, "color": "#F4F2ED"},
+            "brand": {"enabled": True, "logo_choice": "nikon"},
+            "exif": {"enabled": True, "letter_spacing_pct": 120.0},
+            "signature": {"enabled": False},
+        },
+    ]
+    pfile.write_text(json.dumps(legacy_payload, ensure_ascii=False), encoding="utf-8")
+
+    pm = PresetManager(path=pfile)
+    presets = pm.list_presets()
+    names = [p.name for p in presets]
+    assert names[:9] == [
+        "默认画廊 · 顶标底签",
+        "国家地理 · 经典黄框",
+        "胶片底片 · 35mm齿孔",
+        "电影宽幕 · 双语字幕",
+        "美术馆签 · 藏品装裱",
+        "复古机背 · 发光日期",
+        "取景暗框 · 光学标尺",
+        "毛玻璃框 · 沉浸光影",
+        "拍立得框 · 宽底叙事",
+    ]
+    # Overlapping legacy presets removed from built-ins
+    for removed in ("电影暗调", "全信息画廊", "纯签名印记"):
+        assert removed not in names
+
+    # User's modified default gallery parameters are 100% preserved
+    dg = pm.get_by_name("默认画廊 · 顶标底签")
+    assert dg is not None and dg.is_builtin is True and dg.is_modified is True
+    cfg = AppConfig()
+    dg.apply_to(cfg)
+    assert cfg.brand.logo_choice == "nikon"
+    assert cfg.signature.mode == "image"
+    assert cfg.signature.image_path == "F:/摄影/水印_王羲之.png"
+    assert abs(cfg.frame.blur_radius - 40.0) < 1e-6
+    assert cfg.theme.style == "none"
+
+    # User's previously modified '影像参数 · 顶图标底参数' is preserved as a custom preset (zero data loss)
+    custom_kept = pm.get_by_name("影像参数 · 顶图标底参数")
+    assert custom_kept is not None and custom_kept.is_builtin is False
+
+
+def test_all_6_distinctive_theme_watermarks_preview_and_lossless_export(tmp_path: Path, font_manager: FontManager):
+    """All 6 distinctive theme presets render cleanly in preview & full-res export without touching original pixels (outer-frame themes)."""
+    h, w = 800, 1200
+    rng = np.random.default_rng(2026)
+    arr = rng.integers(30, 180, size=(h, w, 3), dtype=np.uint8)
+    src = tmp_path / "theme_test.png"
+    Image.fromarray(arr, mode="RGB").save(str(src), format="PNG", icc_profile=_make_icc())
+
+    item = inspect_photo_metadata(src)
+    item.exif.brand_key = "nikon"
+    item.exif.brand_display = "Nikon"
+    item.exif.model = "Nikon Z 8"
+    item.exif.focal_length = "50mm"
+    item.exif.aperture = "f/1.4"
+    item.exif.shutter = "1/1000s"
+    item.exif.iso = "ISO 100"
+    item.exif.date_taken = "2026.12.29"
+    item.exif.has_exif = True
+
+    pm = PresetManager(path=tmp_path / "p_themes.json")
+    renderer = PhotoRenderer(font_manager)
+
+    theme_presets = [
+        ("国家地理 · 经典黄框", "natgeo", True),
+        ("胶片底片 · 35mm齿孔", "film35mm", True),
+        ("电影宽幕 · 双语字幕", "cinema", True),
+        ("美术馆签 · 藏品装裱", "museum", True),
+        ("复古机背 · 发光日期", "quartz", False),
+        ("取景暗框 · 光学标尺", "viewfinder", True),
+    ]
+    for preset_name, expected_style, zero_photo_touch in theme_presets:
+        preset = pm.get_by_name(preset_name)
+        assert preset is not None, f"Missing built-in preset: {preset_name}"
+        cfg = AppConfig()
+        preset.apply_to(cfg)
+        assert cfg.theme.style == expected_style
+        cfg.export.output_dir = str(tmp_path / f"out_{expected_style}")
+
+        prev_img, prev_lay = renderer.render_preview(item, cfg, max_edge=900)
+        assert prev_img.size == (prev_lay.canvas_w, prev_lay.canvas_h)
+
+        res = export_photo(item, cfg, renderer)
+        assert res.ok and res.output is not None and res.output.is_file(), f"Export failed for {preset_name}: {res.message}"
+
+        with Image.open(res.output) as out:
+            lay = compute_frame_margins(w, h, cfg.frame, theme_style=cfg.theme.style)
+            assert out.size == (lay.canvas_w, lay.canvas_h)
+            inner = np.asarray(out.crop((lay.left, lay.top, lay.left + w, lay.top + h)))
+            if zero_photo_touch:
+                assert np.array_equal(inner, arr), f"Theme '{preset_name}' modified original photo pixels!"
+            else:
+                # Quartz date draws glowing orange-red digits in bottom-right corner
+                corner = inner[h - 160 :, w - 340 :]
+                orange_px = ((corner[..., 0] > 200) & (corner[..., 1] < 160) & (corner[..., 2] < 90)).sum()
+                assert orange_px > 40, f"Expected glowing orange quartz digits, got {orange_px}"
