@@ -283,7 +283,6 @@ class MainWindow(QMainWindow):
 
         self._export_panel = ExportPanel(self._global_cfg.export)
         self._export_panel.config_changed.connect(self._on_export_config_changed)
-        self._export_panel.export_clicked.connect(self._start_batch_export)
 
         self._inspector_tabs = QTabWidget()
         self._inspector_tabs.setObjectName("mainInspectorTabs")
@@ -418,10 +417,9 @@ class MainWindow(QMainWindow):
 
     def _on_export_selection_changed(self, checked: int, total: int) -> None:
         if total > 0:
-            self._btn_toolbar_export.setText(f"开始批量导出 ({checked})")
+            self._btn_toolbar_export.setText(f"开始批量导出 ({checked}/{total})")
         else:
             self._btn_toolbar_export.setText("开始批量导出")
-        self._export_panel.update_export_count(checked, total)
 
     def _step_photo(self, delta: int) -> None:
         if not self._photos:

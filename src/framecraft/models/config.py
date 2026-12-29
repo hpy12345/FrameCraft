@@ -71,6 +71,13 @@ THEME_STYLE_OPTIONS: list[tuple[str, str]] = [
     ("美术馆签 · 藏品装裱", "museum"),
     ("复古机背 · 发光日期", "quartz"),
     ("取景暗框 · 光学标尺", "viewfinder"),
+    ("潘通色卡 · 自动配色", "pantone"),
+    ("中式卷轴 · 宣纸朱印", "chinese_scroll"),
+    ("音乐唱片 · 播放卡片", "music_player"),
+    ("复古邮票 · 锯齿邮戳", "postage_stamp"),
+    ("旅行票根 · 登机卡片", "boarding_pass"),
+    ("复古报纸 · 头版画报", "newspaper"),
+    ("时尚杂志 · 封面画报", "magazine"),
 ]
 
 FILM_STOCK_PRESETS: list[str] = [
@@ -171,7 +178,22 @@ class SignatureWatermarkConfig:
 
 @dataclass
 class ThemeWatermarkConfig:
-    style: Literal["none", "natgeo", "film35mm", "cinema", "museum", "quartz", "viewfinder"] = "none"
+    style: Literal[
+        "none",
+        "natgeo",
+        "film35mm",
+        "cinema",
+        "museum",
+        "quartz",
+        "viewfinder",
+        "pantone",
+        "chinese_scroll",
+        "music_player",
+        "postage_stamp",
+        "boarding_pass",
+        "newspaper",
+        "magazine",
+    ] = "none"
     title: str = ""
     subtitle: str = ""
     frame_number: str = ""

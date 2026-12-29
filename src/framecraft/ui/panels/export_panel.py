@@ -50,7 +50,6 @@ def _open_folder(path: Path) -> None:
 
 class ExportPanel(QGroupBox):
     config_changed = Signal()
-    export_clicked = Signal()
 
     def __init__(self, cfg: ExportConfig, parent: QWidget | None = None) -> None:
         super().__init__("导出设置", parent)
@@ -118,12 +117,6 @@ class ExportPanel(QGroupBox):
         self._name_preview.setWordWrap(True)
         root.addWidget(self._name_preview)
 
-        self._btn_export = QPushButton("开始批量导出")
-        self._btn_export.setObjectName("primaryButton")
-        self._btn_export.setMinimumHeight(38)
-        self._btn_export.clicked.connect(self.export_clicked.emit)
-        root.addWidget(self._btn_export)
-
         self.sync_from_config(cfg)
 
     def sync_from_config(self, cfg: ExportConfig) -> None:
@@ -148,12 +141,6 @@ class ExportPanel(QGroupBox):
             return
         ext = resolve_output_extension(photo.path, self._cfg)
         self._name_preview.setText(f"示例：{photo.path.stem}_水印版{ext}")
-
-    def update_export_count(self, checked: int, total: int) -> None:
-        if total > 0:
-            self._btn_export.setText(f"开始批量导出 ({checked}/{total})")
-        else:
-            self._btn_export.setText("开始批量导出")
 
     def _on_changed(self, *_args) -> None:
         if self._syncing:

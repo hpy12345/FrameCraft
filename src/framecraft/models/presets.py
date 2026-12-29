@@ -243,6 +243,139 @@ def build_builtin_presets() -> list[StylePreset]:
     p_polaroid.signature.scale_pct = 3.5
     p_polaroid.theme.style = "none"
 
+    # 10. 潘通色卡 · 自动配色
+    p_pantone = AppConfig()
+    p_pantone.frame.enabled = True
+    p_pantone.frame.style = "solid"
+    p_pantone.frame.mode = "adaptive"
+    p_pantone.frame.color = "#F7F6F2"
+    p_pantone.frame.inner_style = "shadow"
+    p_pantone.brand.enabled = False
+    p_pantone.exif.enabled = False
+    p_pantone.signature.enabled = False
+    p_pantone.theme = ThemeWatermarkConfig(
+        style="pantone",
+        title="COLOR PALETTE",
+        subtitle="",
+        accent_color="#1B1B1B",
+        show_exif=True,
+    )
+
+    # 11. 中式卷轴 · 宣纸朱印
+    p_scroll = AppConfig()
+    p_scroll.frame.enabled = True
+    p_scroll.frame.style = "solid"
+    p_scroll.frame.mode = "adaptive"
+    p_scroll.frame.color = "#F1EBDE"
+    p_scroll.frame.inner_style = "none"
+    p_scroll.brand.enabled = False
+    p_scroll.exif.enabled = False
+    p_scroll.signature.enabled = False
+    p_scroll.theme = ThemeWatermarkConfig(
+        style="chinese_scroll",
+        title="雪岭映碧湖",
+        subtitle="丙午冬月  晚来榕摄",
+        frame_number="晚来榕印",
+        accent_color="#B62B23",
+        show_exif=False,
+    )
+
+    # 12. 音乐唱片 · 播放卡片
+    p_music = AppConfig()
+    p_music.frame.enabled = True
+    p_music.frame.style = "blur"
+    p_music.frame.mode = "adaptive"
+    p_music.frame.inner_style = "shadow"
+    p_music.frame.blur_radius = 44.0
+    p_music.frame.blur_dim_pct = -38.0
+    p_music.brand.enabled = False
+    p_music.exif.enabled = False
+    p_music.signature.enabled = False
+    p_music.theme = ThemeWatermarkConfig(
+        style="music_player",
+        title="山海与微风的黄昏",
+        subtitle="LIN JIAN WAN LAI RONG",
+        frame_number="01:24 / 03:48",
+        accent_color="#E85A6A",
+        show_exif=True,
+    )
+
+    # 13. 复古邮票 · 锯齿邮戳
+    p_stamp = AppConfig()
+    p_stamp.frame.enabled = True
+    p_stamp.frame.style = "solid"
+    p_stamp.frame.mode = "adaptive"
+    p_stamp.frame.color = "#DDD4C3"
+    p_stamp.frame.inner_style = "none"
+    p_stamp.brand.enabled = False
+    p_stamp.exif.enabled = False
+    p_stamp.signature.enabled = False
+    p_stamp.theme = ThemeWatermarkConfig(
+        style="postage_stamp",
+        title="CHINA POST   ·   YUNNAN",
+        subtitle="山河纪事",
+        frame_number="80 FEN",
+        accent_color="#8C3A2B",
+        show_exif=True,
+    )
+
+    # 14. 旅行票根 · 登机卡片
+    p_ticket = AppConfig()
+    p_ticket.frame.enabled = True
+    p_ticket.frame.style = "solid"
+    p_ticket.frame.mode = "adaptive"
+    p_ticket.frame.color = "#1A1C22"
+    p_ticket.frame.inner_style = "none"
+    p_ticket.brand.enabled = False
+    p_ticket.exif.enabled = False
+    p_ticket.signature.enabled = False
+    p_ticket.theme = ThemeWatermarkConfig(
+        style="boarding_pass",
+        title="PEK  ✈  LJG",
+        subtitle="BOARDING PASS  ·  PHOTOGRAPHY LOG",
+        frame_number="FC · 2026 · 1229 · 024A",
+        accent_color="#1B1D22",
+        show_exif=True,
+    )
+
+    # 15. 复古报纸 · 头版画报
+    p_news = AppConfig()
+    p_news.frame.enabled = True
+    p_news.frame.style = "solid"
+    p_news.frame.mode = "adaptive"
+    p_news.frame.color = "#EDE6D6"
+    p_news.frame.inner_style = "hairline"
+    p_news.brand.enabled = False
+    p_news.exif.enabled = False
+    p_news.signature.enabled = False
+    p_news.theme = ThemeWatermarkConfig(
+        style="newspaper",
+        title="THE DAILY CHRONICLE",
+        subtitle="GOLDEN HOUR OVER THE ALPINE PEAK",
+        frame_number="VOL. XXVI  ·  NO. 363",
+        accent_color="#1D1B18",
+        show_exif=True,
+    )
+
+    # 16. 时尚杂志 · 封面画报
+    p_mag = AppConfig()
+    p_mag.frame.enabled = True
+    p_mag.frame.style = "solid"
+    p_mag.frame.mode = "adaptive"
+    p_mag.frame.color = "#FAF9F6"
+    p_mag.frame.inner_style = "none"
+    p_mag.brand.enabled = False
+    p_mag.exif.enabled = False
+    p_mag.signature.enabled = False
+    p_mag.theme = ThemeWatermarkConfig(
+        style="magazine",
+        title="KINFOLK",
+        subtitle="The Quiet Light of Alpine Winters",
+        frame_number="ISSUE 09   /   WINTER 2026",
+        accent_color="#141414",
+        show_exif=True,
+    )
+
     return [
         StylePreset.from_config(DEFAULT_GALLERY_PRESET_NAME, p_default, is_builtin=True),
         StylePreset.from_config("国家地理 · 经典黄框", p_natgeo, is_builtin=True),
@@ -251,6 +384,13 @@ def build_builtin_presets() -> list[StylePreset]:
         StylePreset.from_config("美术馆签 · 藏品装裱", p_museum, is_builtin=True),
         StylePreset.from_config("复古机背 · 发光日期", p_quartz, is_builtin=True),
         StylePreset.from_config("取景暗框 · 光学标尺", p_hud, is_builtin=True),
+        StylePreset.from_config("潘通色卡 · 自动配色", p_pantone, is_builtin=True),
+        StylePreset.from_config("中式卷轴 · 宣纸朱印", p_scroll, is_builtin=True),
+        StylePreset.from_config("音乐唱片 · 播放卡片", p_music, is_builtin=True),
+        StylePreset.from_config("复古邮票 · 锯齿邮戳", p_stamp, is_builtin=True),
+        StylePreset.from_config("旅行票根 · 登机卡片", p_ticket, is_builtin=True),
+        StylePreset.from_config("复古报纸 · 头版画报", p_news, is_builtin=True),
+        StylePreset.from_config("时尚杂志 · 封面画报", p_mag, is_builtin=True),
         StylePreset.from_config("毛玻璃框 · 沉浸光影", p_blur, is_builtin=True),
         StylePreset.from_config("拍立得框 · 宽底叙事", p_polaroid, is_builtin=True),
     ]

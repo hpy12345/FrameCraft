@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import datetime
 import math
 import re
 import sys
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
+import tifffile
 from PIL import Image, ImageDraw, ImageFilter
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
@@ -28,15 +31,146 @@ def _serif_cjk_font_family() -> str:
     return "Songti SC" if sys.platform == "darwin" else "SimSun"
 
 
+def _serif_latin_font_family() -> str:
+    return "Georgia"
+
+
+_PALETTE_CACHE: OrderedDict[tuple[str, int, int], list[tuple[int, int, int]]] = OrderedDict()
+_MAX_PALETTE_CACHE = 64
+
+
+def _extract_photo_palette(path: Path, k: int = 5) -> list[tuple[int, int, int]]:
+    """Fast cached k-means++ dominant color palette extractor (0 ms on repeated slider frames)."""
+    fallback = [(24, 28, 34), (58, 70, 88), (104, 114, 126), (168, 152, 132), (218, 206, 188)]
+    try:
+        resolved = str(path.resolve()).lower()
+        mtime_ns = path.stat().st_mtime_ns
+    except OSError:
+        return fallback
+
+    key = (resolved, mtime_ns, k)
+    cached = _PALETTE_CACHE.get(key)
+    if cached is not None:
+        _PALETTE_CACHE.move_to_end(key)
+        return cached
+
+    try:
+        pts: np.ndarray | None = None
+        if path.suffix.lower() in (".tif", ".tiff"):
+            try:
+                with tifffile.TiffFile(path) as tif:
+                    if tif.pages[0].dtype == np.uint16:
+                        arr = tifffile.imread(path)
+                        if arr.ndim == 2:
+                            arr = np.stack([arr, arr, arr], axis=-1)
+                        step = max(1, max(arr.shape[0], arr.shape[1]) // 96)
+                        sub = arr[::step, ::step, :3]
+                        pts = (sub.astype(np.float32) / 257.0).reshape(-1, 3)
+            except Exception:
+                pts = None
+
+        if pts is None:
+            with Image.open(path) as img:
+                if img.format == "JPEG":
+                    try:
+                        img.draft("RGB", (128, 128))
+                    except Exception:
+                        pass
+                small = img.convert("RGB")
+                small.thumbnail((96, 96), Image.Resampling.BILINEAR)
+                pts = np.asarray(small, dtype=np.float32).reshape(-1, 3)
+
+        if pts is None or len(pts) < k:
+            return fallback
+
+        rng = np.random.default_rng(42)
+        centers = [pts[int(rng.integers(0, len(pts)))]]
+        for _ in range(k - 1):
+            dists = np.min([np.sum((pts - c) ** 2, axis=1) for c in centers], axis=0)
+            total = float(dists.sum())
+            if total <= 1e-6:
+                centers.append(pts[int(rng.integers(0, len(pts)))])
+            else:
+                probs = dists / total
+                centers.append(pts[int(rng.choice(len(pts), p=probs))])
+        c_arr = np.stack(centers, axis=0)
+        for _ in range(12):
+            d = np.sum((pts[:, None, :] - c_arr[None, :, :]) ** 2, axis=2)
+            labels = np.argmin(d, axis=1)
+            for i in range(k):
+                mask = labels == i
+                if mask.any():
+                    c_arr[i] = pts[mask].mean(axis=0)
+        cols = [tuple(max(0, min(255, int(round(v)))) for v in row) for row in c_arr]
+        cols.sort(key=lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
+    except Exception:
+        cols = fallback
+
+    _PALETTE_CACHE[key] = cols
+    while len(_PALETTE_CACHE) > _MAX_PALETTE_CACHE:
+        _PALETTE_CACHE.popitem(last=False)
+    return cols
+
+
+def _draw_barcode(p: QPainter, rect: QRectF, seed_str: str, color: QColor) -> None:
+    """Draw a crisp procedural Code-128 style vector barcode."""
+    p.save()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    text = seed_str or "FRAMECRAFT30"
+    bits: list[int] = []
+    for i, ch in enumerate(text * 4):
+        v = (ord(ch) * 17 + i * 31) % 16
+        bits.extend([1, (v >> 3) & 1, 0, (v >> 2) & 1, 1, 0, (v >> 1) & 1, 0])
+    n = max(1, min(len(bits), 72))
+    unit = rect.width() / float(n)
+    x = rect.left()
+    for i in range(n):
+        if bits[i]:
+            p.drawRect(QRectF(x, rect.top(), max(1.0, unit * 0.92), rect.height()))
+        x += unit
+    p.restore()
+
+
+def _render_four_border_strips(
+    layout: FrameLayout,
+    opacity: float,
+    draw_fn: Callable[[QPainter], None],
+) -> list[tuple[QImage, int, int]]:
+    """Render a full-canvas vector border onto 4 tight strips strictly OUTSIDE the photo rect."""
+    cw, ch = layout.canvas_w, layout.canvas_h
+    pw, ph = layout.photo_w, layout.photo_h
+    strips_spec = (
+        (0, 0, cw, layout.top),
+        (0, layout.top + ph, cw, layout.bottom),
+        (0, layout.top, layout.left, ph),
+        (layout.left + pw, layout.top, layout.right, ph),
+    )
+    out: list[tuple[QImage, int, int]] = []
+    for sx, sy, sw, sh in strips_spec:
+        if sw <= 0 or sh <= 0:
+            continue
+        qimg = _new_transparent_qimage(sw, sh)
+        p = _make_painter(qimg, opacity)
+        p.translate(-float(sx), -float(sy))
+        draw_fn(p)
+        p.end()
+        out.append((qimg, sx, sy))
+    return out
+
+
 def _make_theme_font(
     family: str,
     pixel_size: float,
     weight: QFont.Weight = QFont.Weight.Normal,
     letter_spacing_pct: float = 100.0,
+    italic: bool = False,
 ) -> QFont:
     font = QFont(family)
     font.setPixelSize(max(7, int(round(pixel_size))))
     font.setWeight(weight)
+    if italic:
+        font.setItalic(True)
     if abs(letter_spacing_pct - 100.0) > 0.1:
         font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, letter_spacing_pct)
     font.setStyleStrategy(
@@ -773,6 +907,705 @@ def _render_viewfinder_strips(
     return strips
 
 
+# ---------------------------------------------------------------------------
+# 7. Pantone Auto Color Palette Swatch Frame
+# ---------------------------------------------------------------------------
+def _render_pantone_strips(
+    photo: PhotoItem,
+    layout: FrameLayout,
+    config: AppConfig,
+    mont: str,
+) -> list[tuple[QImage, int, int]]:
+    th = config.theme
+    cw, pw, ph = layout.canvas_w, layout.photo_w, layout.photo_h
+    bar_h = layout.bottom
+    if bar_h < 28:
+        return []
+
+    palette = _extract_photo_palette(photo.path, k=5)
+    side = max(layout.left, int(round(min(pw, ph) * 0.04)))
+    op = float(th.opacity)
+    ink = _qcolor_hex(th.accent_color, (27, 27, 27))
+
+    strip = _new_transparent_qimage(cw, bar_h)
+    p = _make_painter(strip, op)
+
+    # Fit 5 swatch cards comfortably on left (adapt width for portrait photos)
+    card_h = min(bar_h * 0.64, pw * 0.16)
+    card_w = card_h * 0.74
+    gap = card_w * 0.16
+    total_cards_w = card_w * 5 + gap * 4
+    max_cards_w = pw * 0.56
+    if total_cards_w > max_cards_w:
+        scale = max_cards_w / max(1.0, total_cards_w)
+        card_w *= scale
+        card_h *= scale
+        gap *= scale
+        total_cards_w = max_cards_w
+
+    cy = (bar_h - card_h) * 0.50
+    f_pan = _make_theme_font(mont, max(6.5, card_h * 0.105), QFont.Weight.Bold, 106.0)
+    f_hex = _make_theme_font(mont, max(6.0, card_h * 0.095), QFont.Weight.Medium, 102.0)
+
+    sx = float(side)
+    for r, g, b in palette:
+        card = QRectF(sx, cy, card_w, card_h)
+        # Subtle elevation shadow under each swatch card
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 18))
+        p.drawRoundedRect(card.adjusted(-1, 2, 2, 4), 4.0, 4.0)
+
+        p.setPen(QPen(QColor("#E3E0D8"), max(1.0, card_h * 0.01)))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(card, 4.0, 4.0)
+
+        color_h = card_h * 0.67
+        pad_c = max(2.0, card_w * 0.04)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(r, g, b))
+        p.drawRoundedRect(QRectF(sx + pad_c, cy + pad_c, card_w - pad_c * 2, color_h - pad_c), 2.5, 2.5)
+
+        hex_code = f"#{r:02X}{g:02X}{b:02X}"
+        p.setFont(f_pan)
+        p.setPen(QColor("#1A1A1A"))
+        p.drawText(QRectF(sx + pad_c * 1.4, cy + color_h + pad_c * 0.5, card_w - pad_c * 2.5, card_h * 0.14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "PANTONE")
+        p.setFont(f_hex)
+        p.setPen(QColor("#787670"))
+        p.drawText(QRectF(sx + pad_c * 1.4, cy + color_h + card_h * 0.16, card_w - pad_c * 2.5, card_h * 0.14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, hex_code)
+        sx += card_w + gap
+
+    # Right caption: title + EXIF
+    rx = float(side) + total_cards_w + max(12.0, pw * 0.02)
+    rw = max(40.0, float(side + pw) - rx)
+    title = (th.title or "COLOR PALETTE").strip()
+    f_t = _fit_text_width(p, _make_theme_font(mont, bar_h * 0.14, QFont.Weight.Bold, 118.0), title, rw)
+    p.setFont(f_t)
+    p.setPen(ink)
+    p.drawText(QRectF(rx, cy + card_h * 0.08, rw, card_h * 0.30), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, title)
+
+    if th.show_exif:
+        ex = photo.exif
+        line1 = "   ·   ".join(x for x in ((ex.model or ex.brand_display).upper(), ex.focal_length, ex.aperture) if x)
+        line2 = "   ·   ".join(x for x in (ex.shutter, ex.iso, ex.date_taken) if x)
+        if not line1 and th.subtitle:
+            line1 = th.subtitle.strip()
+        if line1:
+            f1 = _fit_text_width(p, _make_theme_font(mont, bar_h * 0.105, QFont.Weight.Medium, 108.0), line1, rw)
+            p.setFont(f1)
+            p.setPen(QColor("#5A5854"))
+            p.drawText(QRectF(rx, cy + card_h * 0.40, rw, card_h * 0.24), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, line1)
+        if line2:
+            f2 = _fit_text_width(p, _make_theme_font(mont, bar_h * 0.095, QFont.Weight.Normal, 106.0), line2, rw)
+            p.setFont(f2)
+            p.setPen(QColor("#8E8B84"))
+            p.drawText(QRectF(rx, cy + card_h * 0.65, rw, card_h * 0.22), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, line2)
+
+    p.end()
+    return [(strip, 0, layout.top + ph)]
+
+
+# ---------------------------------------------------------------------------
+# 8. New Chinese Scroll — Rice Paper Mount + Vertical Calligraphy + Vermilion Seal
+# ---------------------------------------------------------------------------
+def _render_chinese_scroll_strips(
+    photo: PhotoItem,
+    layout: FrameLayout,
+    config: AppConfig,
+    font_manager: FontManager,
+) -> list[tuple[QImage, int, int]]:
+    th = config.theme
+    cw, ch = layout.canvas_w, layout.canvas_h
+    pw, ph = layout.photo_w, layout.photo_h
+    left, right, top, bot = layout.left, layout.right, layout.top, layout.bottom
+    if right < 24:
+        return []
+
+    op = float(th.opacity)
+    seal_col = _qcolor_hex(th.accent_color, (182, 43, 35))
+    sig_fam = config.signature.font_family or font_manager.get_default_signature_font()
+    serif_cjk = _serif_cjk_font_family()
+
+    title_text = (th.title or "雪岭映碧湖").strip()
+    sub_text = (th.subtitle or "").strip()
+    seal_text = (th.frame_number or "晚来榕印").strip()
+    outer_pad = max(6.0, min(left, top) * 0.36)
+    line_w = max(1.2, min(pw, ph) * 0.0018)
+    inner_gap = max(3.0, min(left, top) * 0.08)
+
+    def _draw_all(p: QPainter) -> None:
+        # Outer double silk border
+        p.setPen(QPen(QColor("#C2B49A"), line_w))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(QRectF(outer_pad, outer_pad, cw - outer_pad * 2, ch - outer_pad * 2))
+        p.setPen(QPen(QColor("#D8CEBC"), max(1.0, line_w * 0.65)))
+        p.drawRect(QRectF(outer_pad + inner_gap, outer_pad + inner_gap, cw - (outer_pad + inner_gap) * 2, ch - (outer_pad + inner_gap) * 2))
+
+        # Inner silk mount hairline around photo
+        p.setPen(QPen(QColor("#B6A688"), line_w))
+        p.drawRect(QRectF(left - inner_gap, top - inner_gap, pw + inner_gap * 2, ph + inner_gap * 2))
+
+        # Right vertical inscription area
+        right_usable = max(20.0, right - outer_pad - inner_gap * 2)
+        col1_x = left + pw + right_usable * 0.62
+        col2_x = left + pw + right_usable * 0.28
+
+        # Main vertical calligraphy column
+        if title_text:
+            chars1 = [c for c in title_text if c.strip()]
+            px1 = min(ph * 0.068, right_usable * 0.34, (ph * 0.68) / max(1, len(chars1)))
+            f_main = _make_theme_font(sig_fam, max(10.0, px1))
+            p.setFont(f_main)
+            p.setPen(QColor("#231F1C"))
+            step1 = px1 * 1.12
+            y1 = top + ph * 0.11
+            for ch_s in chars1:
+                p.drawText(QRectF(col1_x - px1 * 0.7, y1, px1 * 1.4, step1), Qt.AlignmentFlag.AlignCenter, ch_s)
+                y1 += step1
+
+        # Secondary inscription column + Vermilion Seal below it
+        y2 = top + ph * 0.25
+        if sub_text:
+            px2 = min(ph * 0.038, right_usable * 0.20, (ph * 0.50) / max(1, len(sub_text)))
+            f_sub = _make_theme_font(sig_fam, max(8.5, px2))
+            p.setFont(f_sub)
+            p.setPen(QColor("#4F4840"))
+            step2 = px2 * 1.16
+            for ch_s in sub_text:
+                if ch_s == " ":
+                    y2 += step2 * 0.35
+                    continue
+                p.drawText(QRectF(col2_x - px2 * 0.7, y2, px2 * 1.4, step2), Qt.AlignmentFlag.AlignCenter, ch_s)
+                y2 += step2
+
+        # Vermilion Square Seal (朱砂印章)
+        if seal_text:
+            seal_chars = [c for c in seal_text if c.strip()][:4]
+            seal_sz = min(ph * 0.066, right_usable * 0.30)
+            sx = col2_x - seal_sz * 0.5
+            sy = min(top + ph - seal_sz - ph * 0.04, y2 + ph * 0.025)
+            seal_rect = QRectF(sx, sy, seal_sz, seal_sz)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(seal_col)
+            p.drawRoundedRect(seal_rect, max(2.0, seal_sz * 0.06), max(2.0, seal_sz * 0.06))
+            inset = max(2.0, seal_sz * 0.06)
+            p.setPen(QPen(QColor("#F2ECE0"), max(1.0, seal_sz * 0.03)))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(seal_rect.adjusted(inset, inset, -inset, -inset), 1.5, 1.5)
+
+            p.setPen(QColor("#F4EDE0"))
+            inner_sz = seal_sz - inset * 2.5
+            if len(seal_chars) <= 2:
+                f_seal = _make_theme_font(serif_cjk, max(7.0, inner_sz * 0.44), QFont.Weight.Bold)
+                p.setFont(f_seal)
+                half_h = inner_sz / max(1, len(seal_chars))
+                for idx_c, ch_s in enumerate(seal_chars):
+                    p.drawText(QRectF(sx + inset * 1.25, sy + inset * 1.25 + idx_c * half_h, inner_sz, half_h), Qt.AlignmentFlag.AlignCenter, ch_s)
+            else:
+                # Traditional 2x2 right-to-left seal grid
+                f_seal = _make_theme_font(serif_cjk, max(7.0, inner_sz * 0.42), QFont.Weight.Bold)
+                p.setFont(f_seal)
+                half = inner_sz * 0.5
+                ox0 = sx + inset * 1.25
+                oy0 = sy + inset * 1.25
+                positions = [(1, 0), (1, 1), (0, 0), (0, 1)]
+                for ch_s, (gx, gy) in zip(seal_chars, positions):
+                    p.drawText(QRectF(ox0 + gx * half, oy0 + gy * half, half, half), Qt.AlignmentFlag.AlignCenter, ch_s)
+
+    return _render_four_border_strips(layout, op, _draw_all)
+
+
+# ---------------------------------------------------------------------------
+# 9. Music Player Card (Frosted Glass Now Playing)
+# ---------------------------------------------------------------------------
+def _render_music_player_strips(
+    photo: PhotoItem,
+    layout: FrameLayout,
+    config: AppConfig,
+    mont: str,
+) -> list[tuple[QImage, int, int]]:
+    th = config.theme
+    cw, pw, ph = layout.canvas_w, layout.photo_w, layout.photo_h
+    bar_h = layout.bottom
+    if bar_h < 40:
+        return []
+
+    side = layout.left
+    op = float(th.opacity)
+    heart_col = _qcolor_hex(th.accent_color, (232, 90, 106))
+
+    strip = _new_transparent_qimage(cw, bar_h)
+    p = _make_painter(strip, op)
+
+    ui_y = bar_h * 0.13
+    song_title = (th.title or "山海与微风的黄昏").strip()
+    artist = (th.subtitle or "").strip()
+    if th.show_exif:
+        ex_short = "  ".join(x for x in ((photo.exif.model or photo.exif.brand_display).upper(), photo.exif.focal_length.upper(), photo.exif.aperture.upper()) if x)
+        if artist and ex_short:
+            artist_line = f"{artist}   ·   {ex_short}"
+        else:
+            artist_line = artist or ex_short
+    else:
+        artist_line = artist
+
+    f_song = _fit_text_width(p, _make_theme_font(_ui_cjk_font_family(), bar_h * 0.135, QFont.Weight.DemiBold, 106.0), song_title, pw * 0.84)
+    f_art = _fit_text_width(p, _make_theme_font(mont, bar_h * 0.088, QFont.Weight.Medium, 108.0), artist_line, pw * 0.84)
+    f_time = _make_theme_font(mont, bar_h * 0.072, QFont.Weight.Medium, 105.0)
+
+    p.setFont(f_song)
+    p.setPen(QColor("#F7F7FA"))
+    p.drawText(QRectF(side, ui_y, pw * 0.86, bar_h * 0.17), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, song_title)
+    if artist_line:
+        p.setFont(f_art)
+        p.setPen(QColor(235, 235, 242, 185))
+        p.drawText(QRectF(side, ui_y + bar_h * 0.165, pw * 0.86, bar_h * 0.13), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, artist_line)
+
+    # Coral heart icon on right
+    hs = max(6.0, bar_h * 0.065)
+    hx = float(side + pw) - hs * 1.2
+    hy = ui_y + bar_h * 0.14
+    heart = QPainterPath()
+    heart.moveTo(hx, hy + hs * 0.7)
+    heart.cubicTo(hx - hs * 1.4, hy - hs * 0.2, hx - hs * 0.9, hy - hs * 1.15, hx, hy - hs * 0.35)
+    heart.cubicTo(hx + hs * 0.9, hy - hs * 1.15, hx + hs * 1.4, hy - hs * 0.2, hx, hy + hs * 0.7)
+    p.fillPath(heart, heart_col)
+
+    # Parse elapsed / total timecode (default "01:24 / 03:48")
+    raw_tc = (th.frame_number or "01:24 / 03:48").strip()
+    if "/" in raw_tc:
+        t_left, t_right = (s.strip() for s in raw_tc.split("/", 1))
+    else:
+        t_left, t_right = raw_tc, "03:48"
+
+    def _parse_sec(ts: str) -> float | None:
+        m = re.match(r"(\d+):(\d+)", ts)
+        return (int(m.group(1)) * 60 + int(m.group(2))) if m else None
+
+    s1, s2 = _parse_sec(t_left), _parse_sec(t_right)
+    prog = max(0.08, min(0.92, s1 / s2)) if (s1 is not None and s2 and s2 > 0) else 0.36
+
+    # Progress bar
+    bar_y = ui_y + bar_h * 0.39
+    pb_h = max(3.0, bar_h * 0.018)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(255, 255, 255, 68))
+    p.drawRoundedRect(QRectF(side, bar_y, pw, pb_h), pb_h * 0.5, pb_h * 0.5)
+    p.setBrush(QColor("#F5F5F7"))
+    p.drawRoundedRect(QRectF(side, bar_y, pw * prog, pb_h), pb_h * 0.5, pb_h * 0.5)
+    knob_r = pb_h * 1.55
+    p.drawEllipse(QPointF(side + pw * prog, bar_y + pb_h * 0.5), knob_r, knob_r)
+
+    p.setFont(f_time)
+    p.setPen(QColor(235, 235, 242, 175))
+    p.drawText(QRectF(side, bar_y + pb_h * 2.2, pw * 0.4, bar_h * 0.11), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t_left)
+    p.drawText(QRectF(side + pw * 0.6, bar_y + pb_h * 2.2, pw * 0.4, bar_h * 0.11), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, t_right)
+
+    # Centered transport controls (Prev / Pause / Next)
+    ctrl_y = ui_y + bar_h * 0.69
+    cx = float(side) + pw * 0.5
+    play_r = max(12.0, bar_h * 0.135)
+    p.setBrush(QColor("#F7F7FA"))
+    p.drawEllipse(QPointF(cx, ctrl_y), play_r, play_r)
+    p.setBrush(QColor("#1A1C22"))
+    bw = play_r * 0.22
+    bh = play_r * 0.72
+    p.drawRoundedRect(QRectF(cx - bw * 1.45, ctrl_y - bh * 0.5, bw, bh), 2.0, 2.0)
+    p.drawRoundedRect(QRectF(cx + bw * 0.45, ctrl_y - bh * 0.5, bw, bh), 2.0, 2.0)
+
+    btn_col = QColor(245, 245, 250, 225)
+    p.setBrush(btn_col)
+    off = play_r * 2.5
+    ts = play_r * 0.42
+    nxt = QPainterPath()
+    nxt.moveTo(cx + off - ts * 0.6, ctrl_y - ts)
+    nxt.lineTo(cx + off + ts * 0.8, ctrl_y)
+    nxt.lineTo(cx + off - ts * 0.6, ctrl_y + ts)
+    nxt.closeSubpath()
+    p.fillPath(nxt, btn_col)
+    p.drawRoundedRect(QRectF(cx + off + ts * 0.85, ctrl_y - ts, ts * 0.28, ts * 2), 1.5, 1.5)
+
+    prv = QPainterPath()
+    prv.moveTo(cx - off + ts * 0.6, ctrl_y - ts)
+    prv.lineTo(cx - off - ts * 0.8, ctrl_y)
+    prv.lineTo(cx - off + ts * 0.6, ctrl_y + ts)
+    prv.closeSubpath()
+    p.fillPath(prv, btn_col)
+    p.drawRoundedRect(QRectF(cx - off - ts * 1.13, ctrl_y - ts, ts * 0.28, ts * 2), 1.5, 1.5)
+
+    p.end()
+    return [(strip, 0, layout.top + ph)]
+
+
+# ---------------------------------------------------------------------------
+# 10. Vintage Postage Stamp with Perforated Teeth & Circular Postmark
+# ---------------------------------------------------------------------------
+def _render_postage_stamp_strips(
+    photo: PhotoItem,
+    layout: FrameLayout,
+    config: AppConfig,
+    mont: str,
+) -> list[tuple[QImage, int, int]]:
+    th = config.theme
+    cw, ch = layout.canvas_w, layout.canvas_h
+    pw, ph = layout.photo_w, layout.photo_h
+    left, right, top, bot = layout.left, layout.right, layout.top, layout.bottom
+    short_side = float(min(pw, ph))
+    if left < 16 or bot < 28:
+        return []
+
+    op = float(th.opacity)
+    val_col = _qcolor_hex(th.accent_color, (140, 58, 43))
+    outer_pad = min(left * 0.54, top * 0.56, short_side * 0.082)
+    stamp_rect = QRectF(outer_pad, outer_pad, cw - outer_pad * 2, ch - outer_pad * 2)
+    photo_rect = QRectF(left, top, pw, ph)
+    stamp_bot = max(14.0, stamp_rect.bottom() - photo_rect.bottom())
+
+    # Precompute perforated stamp path once
+    tooth_r = max(3.5, short_side * 0.016)
+    pitch = tooth_r * 3.1
+    stamp_path = QPainterPath()
+    stamp_path.addRect(stamp_rect)
+    holes = QPainterPath()
+    nx = max(6, int(round(stamp_rect.width() / pitch)))
+    dx = stamp_rect.width() / nx
+    for i in range(nx + 1):
+        hx = stamp_rect.left() + i * dx
+        holes.addEllipse(QPointF(hx, stamp_rect.top()), tooth_r, tooth_r)
+        holes.addEllipse(QPointF(hx, stamp_rect.bottom()), tooth_r, tooth_r)
+    ny = max(5, int(round(stamp_rect.height() / pitch)))
+    dy = stamp_rect.height() / ny
+    for j in range(1, ny):
+        hy = stamp_rect.top() + j * dy
+        holes.addEllipse(QPointF(stamp_rect.left(), hy), tooth_r, tooth_r)
+        holes.addEllipse(QPointF(stamp_rect.right(), hy), tooth_r, tooth_r)
+    perforated = stamp_path.subtracted(holes)
+
+    title = (th.title or "CHINA POST   ·   YUNNAN").strip()
+    sub = (th.subtitle or "").strip()
+    if th.show_exif:
+        ex_str = "  ".join(x for x in (photo.exif.model or photo.exif.brand_display, photo.exif.focal_length, photo.exif.aperture) if x)
+        sub_line = f"{sub}  ·  {ex_str}" if (sub and ex_str) else (sub or ex_str)
+    else:
+        sub_line = sub
+    denom = (th.frame_number or "80 FEN").strip()
+    date_txt = photo.exif.date_taken or datetime.datetime.now().strftime("%Y.%m.%d")
+
+    def _draw_all(p: QPainter) -> None:
+        # Soft drop shadow under stamp
+        p.save()
+        sh_off = max(2.0, short_side * 0.005)
+        p.translate(sh_off * 0.7, sh_off * 1.2)
+        p.fillPath(perforated, QColor(45, 38, 28, 52))
+        p.restore()
+
+        # Cream stamp paper
+        p.fillPath(perforated, QColor("#FAF7F0"))
+
+        # Subtle inner hairline around photo
+        p.setPen(QPen(QColor("#CFC6B4"), max(1.0, short_side * 0.0014)))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(photo_rect.adjusted(-1, -1, 1, 1))
+
+        # Stamp bottom typography
+        by = photo_rect.bottom()
+        f_post = _fit_text_width(p, _make_theme_font(mont, stamp_bot * 0.25, QFont.Weight.Bold, 116.0), title, pw * 0.56)
+        p.setFont(f_post)
+        p.setPen(QColor("#2E2A25"))
+        p.drawText(QRectF(photo_rect.left(), by + stamp_bot * 0.14, pw * 0.58, stamp_bot * 0.34), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+        if sub_line:
+            f_sub = _fit_text_width(p, _make_theme_font(_serif_cjk_font_family(), stamp_bot * 0.21, QFont.Weight.DemiBold, 112.0), sub_line, pw * 0.56)
+            p.setFont(f_sub)
+            p.setPen(QColor("#6E665C"))
+            p.drawText(QRectF(photo_rect.left(), by + stamp_bot * 0.48, pw * 0.58, stamp_bot * 0.32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sub_line)
+
+        f_val = _fit_text_width(p, _make_theme_font(mont, stamp_bot * 0.32, QFont.Weight.Bold, 106.0), denom, pw * 0.20)
+        p.setFont(f_val)
+        p.setPen(val_col)
+        p.drawText(QRectF(photo_rect.left(), by + stamp_bot * 0.14, pw, stamp_bot * 0.64), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, denom)
+
+        # Vintage circular postmark + wavy cancel lines cleanly inside bottom stamp band
+        p.save()
+        p.setOpacity(p.opacity() * 0.62)
+        pm_r = min(stamp_bot * 0.42, pw * 0.055)
+        pm_cx = photo_rect.right() - max(pm_r * 4.5, pw * 0.24)
+        pm_cy = by + stamp_bot * 0.48
+        ink = QColor("#3A322A")
+        p.setPen(QPen(ink, max(1.2, pm_r * 0.045)))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(pm_cx, pm_cy), pm_r, pm_r)
+        p.setPen(QPen(ink, max(0.8, pm_r * 0.025)))
+        p.drawEllipse(QPointF(pm_cx, pm_cy), pm_r * 0.74, pm_r * 0.74)
+        f_pm = _fit_text_width(p, _make_theme_font(mont, pm_r * 0.25, QFont.Weight.Bold, 104.0), date_txt, pm_r * 1.4)
+        p.setFont(f_pm)
+        p.setPen(ink)
+        p.drawText(QRectF(pm_cx - pm_r, pm_cy - pm_r * 0.26, pm_r * 2, pm_r * 0.52), Qt.AlignmentFlag.AlignCenter, date_txt)
+
+        p.setPen(QPen(ink, max(1.0, pm_r * 0.035)))
+        seg_w = pm_r * 0.48
+        amp = pm_r * 0.13
+        for row in (-1.1, -0.35, 0.35, 1.1):
+            wave = QPainterPath()
+            wy = pm_cy + row * pm_r * 0.28
+            wx0 = pm_cx + pm_r * 1.10
+            wave.moveTo(wx0, wy)
+            for k in range(1, 5):
+                wave.quadTo(wx0 + (k - 0.5) * seg_w, wy + (amp if k % 2 else -amp), wx0 + k * seg_w, wy)
+            p.drawPath(wave)
+        p.restore()
+
+    return _render_four_border_strips(layout, op, _draw_all)
+
+
+# ---------------------------------------------------------------------------
+# 11. Travel Boarding Pass Ticket
+# ---------------------------------------------------------------------------
+def _render_boarding_pass_strips(
+    photo: PhotoItem,
+    layout: FrameLayout,
+    config: AppConfig,
+    mont: str,
+) -> list[tuple[QImage, int, int]]:
+    th = config.theme
+    cw, ch = layout.canvas_w, layout.canvas_h
+    pw, ph = layout.photo_w, layout.photo_h
+    left, right, top, bot = layout.left, layout.right, layout.top, layout.bottom
+    short_side = float(min(pw, ph))
+    if left < 12 or bot < 48:
+        return []
+
+    op = float(th.opacity)
+    ink = _qcolor_hex(th.accent_color, (27, 29, 34))
+    outer = min(left * 0.59, top * 0.59, short_side * 0.064)
+    pad_in = max(4.0, left - outer)
+    card_rect = QRectF(outer, outer, cw - outer * 2, ch - outer * 2)
+    tear_y = top + ph + pad_in * 0.72
+    stub_h = max(32.0, card_rect.bottom() - tear_y)
+    notch_r = max(6.0, short_side * 0.028)
+    corner_r = max(6.0, short_side * 0.020)
+
+    ticket = QPainterPath()
+    ticket.addRoundedRect(card_rect, corner_r, corner_r)
+    notches = QPainterPath()
+    notches.addEllipse(QPointF(card_rect.left(), tear_y), notch_r, notch_r)
+    notches.addEllipse(QPointF(card_rect.right(), tear_y), notch_r, notch_r)
+    ticket = ticket.subtracted(notches)
+
+    route = (th.title or "PEK  ✈  LJG").strip()
+    header_lbl = (th.subtitle or "BOARDING PASS  ·  PHOTOGRAPHY LOG").strip()
+    serial = (th.frame_number or "FC · 2026 · 1229 · 024A").strip()
+
+    ex = photo.exif
+    date_v = ex.date_taken or datetime.datetime.now().strftime("%Y.%m.%d")
+    cam_v = (ex.model or ex.brand_display or "CAMERA").upper()
+    opt_v = " · ".join(x for x in (ex.focal_length.upper(), ex.aperture.upper()) if x) or "—"
+    exp_v = " · ".join(x for x in (ex.shutter.upper(), ex.iso.upper()) if x) or "—"
+
+    def _draw_all(p: QPainter) -> None:
+        p.save()
+        p.translate(0, max(3.0, short_side * 0.01))
+        p.fillPath(ticket, QColor(0, 0, 0, 95))
+        p.restore()
+        p.fillPath(ticket, QColor("#F6F3EB"))
+
+        # Dashed perforation tear line
+        dash_pen = QPen(QColor("#C8C0B0"), max(1.2, short_side * 0.0022), Qt.PenStyle.DashLine)
+        dash_pen.setDashPattern([6, 5])
+        p.setPen(dash_pen)
+        p.drawLine(QPointF(card_rect.left() + notch_r + 10, tear_y), QPointF(card_rect.right() - notch_r - 10, tear_y))
+
+        sy = tear_y + stub_h * 0.12
+        sx = float(left)
+        f_lbl = _make_theme_font(mont, max(7.0, stub_h * 0.085), QFont.Weight.DemiBold, 114.0)
+        f_code = _fit_text_width(p, _make_theme_font(mont, stub_h * 0.27, QFont.Weight.Bold, 108.0), route, pw * 0.62)
+        f_val_base = _make_theme_font(mont, max(8.0, stub_h * 0.12), QFont.Weight.DemiBold, 104.0)
+
+        p.setFont(_fit_text_width(p, f_lbl, header_lbl, pw * 0.66))
+        p.setPen(QColor("#928B7E"))
+        p.drawText(QRectF(sx, sy, pw * 0.66, stub_h * 0.13), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, header_lbl)
+
+        p.setFont(f_code)
+        p.setPen(ink)
+        p.drawText(QRectF(sx, sy + stub_h * 0.13, pw * 0.64, stub_h * 0.34), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, route)
+
+        if th.show_exif:
+            meta_y = sy + stub_h * 0.52
+            cols = [
+                ("DATE", date_v, 0.16),
+                ("CAMERA", cam_v, 0.16),
+                ("OPTICS", opt_v, 0.17),
+                ("EXPOSURE", exp_v, 0.21),
+            ]
+            cx = sx
+            for k_lbl, val_txt, frac in cols:
+                cw_col = pw * frac
+                p.setFont(f_lbl)
+                p.setPen(QColor("#928B7E"))
+                p.drawText(QRectF(cx, meta_y, cw_col - 4, stub_h * 0.12), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, k_lbl)
+                p.setFont(_fit_text_width(p, f_val_base, val_txt, cw_col - 6))
+                p.setPen(QColor("#24262C"))
+                p.drawText(QRectF(cx, meta_y + stub_h * 0.13, cw_col - 4, stub_h * 0.17), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, val_txt)
+                cx += cw_col
+
+        # Right procedural vector barcode
+        bc_w = pw * 0.25
+        bc_h = stub_h * 0.48
+        bc_rect = QRectF(sx + pw - bc_w, sy + stub_h * 0.12, bc_w, bc_h)
+        _draw_barcode(p, bc_rect, f"{route}{serial}", ink)
+        p.setFont(_fit_text_width(p, f_lbl, serial, bc_w))
+        p.setPen(QColor("#6E685E"))
+        p.drawText(QRectF(bc_rect.left(), bc_rect.bottom() + stub_h * 0.03, bc_w, stub_h * 0.14), Qt.AlignmentFlag.AlignCenter, serial)
+
+    return _render_four_border_strips(layout, op, _draw_all)
+
+
+# ---------------------------------------------------------------------------
+# 12. Vintage Newspaper Front Page
+# ---------------------------------------------------------------------------
+def _render_newspaper_strips(
+    photo: PhotoItem,
+    layout: FrameLayout,
+    config: AppConfig,
+    mont: str,
+) -> list[tuple[QImage, int, int]]:
+    th = config.theme
+    cw, pw, ph = layout.canvas_w, layout.photo_w, layout.photo_h
+    top_h, bot_h, side = layout.top, layout.bottom, layout.left
+    op = float(th.opacity)
+    ink = _qcolor_hex(th.accent_color, (29, 27, 24))
+    ink_soft = QColor(ink)
+    ink_soft.setAlpha(175)
+    serif = _serif_latin_font_family()
+
+    strips: list[tuple[QImage, int, int]] = []
+    masthead = (th.title or "THE DAILY CHRONICLE").strip()
+    headline = (th.subtitle or "GOLDEN HOUR OVER THE ALPINE PEAK").strip()
+    vol = (th.frame_number or "VOL. XXVI  ·  NO. 363").strip()
+    date_txt = photo.exif.date_taken or datetime.datetime.now().strftime("%Y.%m.%d")
+
+    if top_h >= 24:
+        top_img = _new_transparent_qimage(cw, top_h)
+        p = _make_painter(top_img, op)
+        f_mast = _fit_text_width(p, _make_theme_font(serif, top_h * 0.36, QFont.Weight.Bold, 110.0), masthead, pw)
+        p.setFont(f_mast)
+        p.setPen(ink)
+        p.drawText(QRectF(side, top_h * 0.10, pw, top_h * 0.50), Qt.AlignmentFlag.AlignCenter, masthead)
+
+        r1 = top_h * 0.64
+        r2 = top_h * 0.87
+        p.setPen(QPen(ink, max(1.8, top_h * 0.015)))
+        p.drawLine(QPointF(side, r1), QPointF(side + pw, r1))
+        p.setPen(QPen(ink, max(0.8, top_h * 0.006)))
+        gap_r = max(3.0, top_h * 0.025)
+        p.drawLine(QPointF(side, r1 + gap_r), QPointF(side + pw, r1 + gap_r))
+        p.drawLine(QPointF(side, r2), QPointF(side + pw, r2))
+
+        f_meta = _make_theme_font(mont, max(7.0, top_h * 0.095), QFont.Weight.DemiBold, 110.0)
+        p.setFont(_fit_text_width(p, f_meta, vol, pw * 0.34))
+        p.setPen(ink_soft)
+        p.drawText(QRectF(side, r1 + gap_r, pw * 0.34, r2 - r1 - gap_r), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, vol)
+        mid_ed = f"EDITION  ·  {date_txt}"
+        p.setFont(_fit_text_width(p, f_meta, mid_ed, pw * 0.36))
+        p.drawText(QRectF(side, r1 + gap_r, pw, r2 - r1 - gap_r), Qt.AlignmentFlag.AlignCenter, mid_ed)
+        p.setFont(f_meta)
+        p.drawText(QRectF(side + pw * 0.68, r1 + gap_r, pw * 0.32, r2 - r1 - gap_r), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "SPECIAL ISSUE")
+        p.end()
+        strips.append((top_img, 0, 0))
+
+    if bot_h >= 24:
+        bot_img = _new_transparent_qimage(cw, bot_h)
+        p = _make_painter(bot_img, op)
+        by = bot_h * 0.10
+        f_head = _fit_text_width(p, _make_theme_font(serif, bot_h * 0.24, QFont.Weight.Bold, 104.0), headline, pw)
+        p.setFont(f_head)
+        p.setPen(ink)
+        p.drawText(QRectF(side, by, pw, bot_h * 0.32), Qt.AlignmentFlag.AlignCenter, headline)
+
+        p.setPen(QPen(QColor("#8C8273"), max(1.0, bot_h * 0.006)))
+        p.drawLine(QPointF(side + pw * 0.18, by + bot_h * 0.38), QPointF(side + pw * 0.82, by + bot_h * 0.38))
+
+        if th.show_exif:
+            ex_line = _build_full_exif_line(photo, sep="   ·   ")
+            credit = f"PHOTOGRAPHED BY {ex_line}" if ex_line else f"ARCHIVE EDITION  ·  {date_txt}"
+            f_ex = _fit_text_width(p, _make_theme_font(mont, max(7.0, bot_h * 0.10), QFont.Weight.Medium, 110.0), credit, pw)
+            p.setFont(f_ex)
+            p.setPen(ink_soft)
+            p.drawText(QRectF(side, by + bot_h * 0.48, pw, bot_h * 0.28), Qt.AlignmentFlag.AlignCenter, credit)
+        p.end()
+        strips.append((bot_img, 0, top_h + ph))
+
+    return strips
+
+
+# ---------------------------------------------------------------------------
+# 13. Fashion Magazine Cover (KINFOLK Minimalist Editorial)
+# ---------------------------------------------------------------------------
+def _render_magazine_strips(
+    photo: PhotoItem,
+    layout: FrameLayout,
+    config: AppConfig,
+    mont: str,
+) -> list[tuple[QImage, int, int]]:
+    th = config.theme
+    cw, pw, ph = layout.canvas_w, layout.photo_w, layout.photo_h
+    top_h, bot_h, side = layout.top, layout.bottom, layout.left
+    op = float(th.opacity)
+    ink = _qcolor_hex(th.accent_color, (20, 20, 20))
+    serif = _serif_latin_font_family()
+
+    strips: list[tuple[QImage, int, int]] = []
+    mag_title = (th.title or "KINFOLK").strip()
+    teaser = (th.subtitle or "The Quiet Light of Alpine Winters").strip()
+    issue = (th.frame_number or "ISSUE 09   /   WINTER 2026").strip()
+
+    if top_h >= 24:
+        top_img = _new_transparent_qimage(cw, top_h)
+        p = _make_painter(top_img, op)
+        f_sm = _make_theme_font(mont, max(7.0, top_h * 0.092), QFont.Weight.Medium, 120.0)
+        p.setFont(_fit_text_width(p, f_sm, issue, pw * 0.55))
+        p.setPen(QColor("#7A7874"))
+        p.drawText(QRectF(side, top_h * 0.12, pw * 0.58, top_h * 0.18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, issue)
+        p.setFont(f_sm)
+        p.drawText(QRectF(side + pw * 0.55, top_h * 0.12, pw * 0.45, top_h * 0.18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "SPECIAL VISUAL EDITION")
+
+        f_mag = _fit_text_width(p, _make_theme_font(serif, top_h * 0.44, QFont.Weight.Normal, 155.0), mag_title, pw)
+        p.setFont(f_mag)
+        p.setPen(ink)
+        p.drawText(QRectF(side, top_h * 0.30, pw, top_h * 0.58), Qt.AlignmentFlag.AlignCenter, mag_title)
+        p.end()
+        strips.append((top_img, 0, 0))
+
+    if bot_h >= 24:
+        bot_img = _new_transparent_qimage(cw, bot_h)
+        p = _make_painter(bot_img, op)
+        bc_w = pw * 0.17
+        left_w = max(50.0, pw - bc_w - pw * 0.04)
+
+        f_lead = _fit_text_width(p, _make_theme_font(serif, bot_h * 0.195, QFont.Weight.Normal, 106.0), teaser, left_w)
+        p.setFont(f_lead)
+        p.setPen(ink)
+        p.drawText(QRectF(side, bot_h * 0.20, left_w, bot_h * 0.30), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, teaser)
+
+        if th.show_exif:
+            ex_short = "   ·   ".join(x for x in ("A VISUAL ESSAY", (photo.exif.model or photo.exif.brand_display).upper(), photo.exif.focal_length.upper(), photo.exif.aperture.upper()) if x)
+            f_sub = _fit_text_width(p, _make_theme_font(mont, max(7.0, bot_h * 0.105), QFont.Weight.Medium, 114.0), ex_short, left_w)
+            p.setFont(f_sub)
+            p.setPen(QColor("#787570"))
+            p.drawText(QRectF(side, bot_h * 0.52, left_w, bot_h * 0.22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ex_short)
+
+        bc_h = bot_h * 0.38
+        bc_rect = QRectF(side + pw - bc_w, bot_h * 0.20, bc_w, bc_h)
+        _draw_barcode(p, bc_rect, f"{mag_title}{issue}", ink)
+        issn = f"ISSN {(photo.exif.date_taken or '2026.12').replace('.', '-')}"
+        f_issn = _fit_text_width(p, _make_theme_font(mont, max(6.5, bot_h * 0.085), QFont.Weight.Medium, 108.0), issn, bc_w)
+        p.setFont(f_issn)
+        p.setPen(QColor("#605E5A"))
+        p.drawText(QRectF(bc_rect.left(), bc_rect.bottom() + bot_h * 0.03, bc_w, bot_h * 0.16), Qt.AlignmentFlag.AlignCenter, issn)
+        p.end()
+        strips.append((bot_img, 0, top_h + ph))
+
+    return strips
+
+
 def render_theme_qimage_stamps(
     photo: PhotoItem,
     layout: FrameLayout,
@@ -802,6 +1635,20 @@ def render_theme_qimage_stamps(
         return [(_pil_rgba_to_qimage(pil_img), x, y)]
     if style == "viewfinder":
         return _render_viewfinder_strips(photo, layout, config, mont)
+    if style == "pantone":
+        return _render_pantone_strips(photo, layout, config, mont)
+    if style == "chinese_scroll":
+        return _render_chinese_scroll_strips(photo, layout, config, font_manager)
+    if style == "music_player":
+        return _render_music_player_strips(photo, layout, config, mont)
+    if style == "postage_stamp":
+        return _render_postage_stamp_strips(photo, layout, config, mont)
+    if style == "boarding_pass":
+        return _render_boarding_pass_strips(photo, layout, config, mont)
+    if style == "newspaper":
+        return _render_newspaper_strips(photo, layout, config, mont)
+    if style == "magazine":
+        return _render_magazine_strips(photo, layout, config, mont)
     return []
 
 

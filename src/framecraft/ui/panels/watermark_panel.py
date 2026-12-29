@@ -384,7 +384,7 @@ class WatermarkPanel(QGroupBox):
         top_form.addRow("主题样式", self._cb_theme_style)
         lay.addLayout(top_form)
 
-        self._theme_hint = QLabel("可在上方「样式预设」一键切换国家地理、35mm 胶片、电影字幕、美术馆展签、复古发光日期或取景器 HUD。")
+        self._theme_hint = QLabel("可在上方「样式预设」一键切换国家地理、胶片齿孔、电影字幕、美术馆展签、发光日期、取景器、潘通色卡、中式卷轴、音乐唱片、邮票、登机牌、报纸或杂志封面。")
         self._theme_hint.setObjectName("infoPill")
         self._theme_hint.setWordWrap(True)
         lay.addWidget(self._theme_hint)
@@ -501,6 +501,60 @@ class WatermarkPanel(QGroupBox):
             self._lbl_theme_title.setText("左上标识")
             self._ed_theme_title.setPlaceholderText("如 [ RAW 14-BIT ]  ·  AF-S")
             show_sub = False
+        elif style == "pantone":
+            self._lbl_theme_title.setText("色卡标题")
+            self._ed_theme_title.setPlaceholderText("默认 COLOR PALETTE")
+            self._lbl_theme_sub.setText("无EXIF副标")
+            self._ed_theme_sub.setPlaceholderText("无 EXIF 时显示的副标题（可选）")
+        elif style == "chinese_scroll":
+            self._lbl_theme_title.setText("竖排题字")
+            self._ed_theme_title.setPlaceholderText("如 雪岭映碧湖")
+            self._lbl_theme_sub.setText("竖排落款")
+            self._ed_theme_sub.setPlaceholderText("如 丙午冬月  晚来榕摄")
+            self._lbl_theme_num.setText("朱砂印文")
+            self._ed_theme_num.setPlaceholderText("2~4字印文（如 晚来榕印）")
+            show_num = True
+            show_exif = False
+        elif style == "music_player":
+            self._lbl_theme_title.setText("歌名/作品")
+            self._ed_theme_title.setPlaceholderText("如 山海与微风的黄昏")
+            self._lbl_theme_sub.setText("歌手/作者")
+            self._ed_theme_sub.setPlaceholderText("如 LIN JIAN WAN LAI RONG")
+            self._lbl_theme_num.setText("播放进度")
+            self._ed_theme_num.setPlaceholderText("如 01:24 / 03:48")
+            show_num = True
+        elif style == "postage_stamp":
+            self._lbl_theme_title.setText("邮票抬头")
+            self._ed_theme_title.setPlaceholderText("如 CHINA POST · YUNNAN")
+            self._lbl_theme_sub.setText("左下副标")
+            self._ed_theme_sub.setPlaceholderText("如 山河纪事")
+            self._lbl_theme_num.setText("邮票面值")
+            self._ed_theme_num.setPlaceholderText("如 80 FEN")
+            show_num = True
+        elif style == "boarding_pass":
+            self._lbl_theme_title.setText("航线代码")
+            self._ed_theme_title.setPlaceholderText("如 PEK  ✈  LJG")
+            self._lbl_theme_sub.setText("票眉标题")
+            self._ed_theme_sub.setPlaceholderText("如 BOARDING PASS · PHOTOGRAPHY LOG")
+            self._lbl_theme_num.setText("票根编号")
+            self._ed_theme_num.setPlaceholderText("如 FC · 2026 · 1229 · 024A")
+            show_num = True
+        elif style == "newspaper":
+            self._lbl_theme_title.setText("报纸报头")
+            self._ed_theme_title.setPlaceholderText("如 THE DAILY CHRONICLE")
+            self._lbl_theme_sub.setText("新闻大标题")
+            self._ed_theme_sub.setPlaceholderText("如 GOLDEN HOUR OVER THE ALPINE PEAK")
+            self._lbl_theme_num.setText("刊号信息")
+            self._ed_theme_num.setPlaceholderText("如 VOL. XXVI · NO. 363")
+            show_num = True
+        elif style == "magazine":
+            self._lbl_theme_title.setText("杂志刊头")
+            self._ed_theme_title.setPlaceholderText("如 KINFOLK / SOLITUDE / VOGUE")
+            self._lbl_theme_sub.setText("专题导语")
+            self._ed_theme_sub.setPlaceholderText("如 The Quiet Light of Alpine Winters")
+            self._lbl_theme_num.setText("刊期栏")
+            self._ed_theme_num.setPlaceholderText("如 ISSUE 09 / WINTER 2026")
+            show_num = True
 
         self._lbl_theme_title.setVisible(show_title)
         self._ed_theme_title.setVisible(show_title)
@@ -529,6 +583,13 @@ class WatermarkPanel(QGroupBox):
             "museum": ("光影纪事 · 静谧时刻", "", "NO. 024", "#9A855B"),
             "quartz": ("", "", "", "#FF4A1C"),
             "viewfinder": ("[ RAW 14-BIT ]  ·  AF-S", "", "", "#D4A359"),
+            "pantone": ("COLOR PALETTE", "", "", "#1B1B1B"),
+            "chinese_scroll": ("雪岭映碧湖", "丙午冬月  晚来榕摄", "晚来榕印", "#B62B23"),
+            "music_player": ("山海与微风的黄昏", "LIN JIAN WAN LAI RONG", "01:24 / 03:48", "#E85A6A"),
+            "postage_stamp": ("CHINA POST   ·   YUNNAN", "山河纪事", "80 FEN", "#8C3A2B"),
+            "boarding_pass": ("PEK  ✈  LJG", "BOARDING PASS  ·  PHOTOGRAPHY LOG", "FC · 2026 · 1229 · 024A", "#1B1D22"),
+            "newspaper": ("THE DAILY CHRONICLE", "GOLDEN HOUR OVER THE ALPINE PEAK", "VOL. XXVI  ·  NO. 363", "#1D1B18"),
+            "magazine": ("KINFOLK", "The Quiet Light of Alpine Winters", "ISSUE 09   /   WINTER 2026", "#141414"),
         }
         if style != prev_style and style in defaults:
             d_title, d_sub, d_num, d_col = defaults[style]
@@ -688,6 +749,13 @@ class WatermarkPanel(QGroupBox):
             "museum": "#9A855B",
             "quartz": "#FF4A1C",
             "viewfinder": "#D4A359",
+            "pantone": "#1B1B1B",
+            "chinese_scroll": "#B62B23",
+            "music_player": "#E85A6A",
+            "postage_stamp": "#8C3A2B",
+            "boarding_pass": "#1B1D22",
+            "newspaper": "#1D1B18",
+            "magazine": "#141414",
         }.get(th.style, "#D4A359")
         self._col_theme_accent.set_color(th.accent_color or default_accent, emit_signal=False)
         self._sl_theme_op.set_value(th.opacity * 100.0)

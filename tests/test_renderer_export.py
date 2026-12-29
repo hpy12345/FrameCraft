@@ -895,7 +895,7 @@ def test_legacy_default_gallery_preset_migrates_untouched(tmp_path: Path):
     pm = PresetManager(path=pfile)
     presets = pm.list_presets()
     names = [p.name for p in presets]
-    assert names[:9] == [
+    assert names[:16] == [
         "默认画廊 · 顶标底签",
         "国家地理 · 经典黄框",
         "胶片底片 · 35mm齿孔",
@@ -903,6 +903,13 @@ def test_legacy_default_gallery_preset_migrates_untouched(tmp_path: Path):
         "美术馆签 · 藏品装裱",
         "复古机背 · 发光日期",
         "取景暗框 · 光学标尺",
+        "潘通色卡 · 自动配色",
+        "中式卷轴 · 宣纸朱印",
+        "音乐唱片 · 播放卡片",
+        "复古邮票 · 锯齿邮戳",
+        "旅行票根 · 登机卡片",
+        "复古报纸 · 头版画报",
+        "时尚杂志 · 封面画报",
         "毛玻璃框 · 沉浸光影",
         "拍立得框 · 宽底叙事",
     ]
@@ -955,6 +962,13 @@ def test_all_6_distinctive_theme_watermarks_preview_and_lossless_export(tmp_path
         ("美术馆签 · 藏品装裱", "museum", True),
         ("复古机背 · 发光日期", "quartz", False),
         ("取景暗框 · 光学标尺", "viewfinder", True),
+        ("潘通色卡 · 自动配色", "pantone", True),
+        ("中式卷轴 · 宣纸朱印", "chinese_scroll", True),
+        ("音乐唱片 · 播放卡片", "music_player", True),
+        ("复古邮票 · 锯齿邮戳", "postage_stamp", True),
+        ("旅行票根 · 登机卡片", "boarding_pass", True),
+        ("复古报纸 · 头版画报", "newspaper", True),
+        ("时尚杂志 · 封面画报", "magazine", True),
     ]
     for preset_name, expected_style, zero_photo_touch in theme_presets:
         preset = pm.get_by_name(preset_name)

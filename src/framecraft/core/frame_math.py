@@ -158,6 +158,115 @@ def compute_frame_margins(
                 total_w_pct=((side * 2) / width) * 100.0,
                 total_h_pct=((top + bottom) / height) * 100.0,
             )
+        if theme_style == "pantone":
+            side = max(1, round(short_side * 0.078))
+            top = max(1, round(short_side * 0.068))
+            bottom = max(1, round(short_side * 0.228))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=top,
+                bottom=bottom,
+                canvas_w=width + side * 2,
+                canvas_h=height + top + bottom,
+                matched_ratio_name="潘通色卡",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((top + bottom) / height) * 100.0,
+            )
+        if theme_style == "chinese_scroll":
+            left = max(1, round(short_side * 0.076))
+            top = max(1, round(short_side * 0.076))
+            bottom = top
+            right = max(1, round(short_side * 0.235))
+            return FrameLayout(
+                left=left,
+                right=right,
+                top=top,
+                bottom=bottom,
+                canvas_w=width + left + right,
+                canvas_h=height + top + bottom,
+                matched_ratio_name="中式卷轴",
+                total_w_pct=((left + right) / width) * 100.0,
+                total_h_pct=((top + bottom) / height) * 100.0,
+            )
+        if theme_style == "music_player":
+            side = max(1, round(short_side * 0.125))
+            top = max(1, round(short_side * 0.095))
+            bottom = max(1, round(short_side * 0.335))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=top,
+                bottom=bottom,
+                canvas_w=width + side * 2,
+                canvas_h=height + top + bottom,
+                matched_ratio_name="音乐唱片",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((top + bottom) / height) * 100.0,
+            )
+        if theme_style == "postage_stamp":
+            outer = max(1, round(short_side * 0.082))
+            side = outer + max(1, round(short_side * 0.068))
+            top = outer + max(1, round(short_side * 0.062))
+            bottom = outer + max(1, round(short_side * 0.140))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=top,
+                bottom=bottom,
+                canvas_w=width + side * 2,
+                canvas_h=height + top + bottom,
+                matched_ratio_name="复古邮票",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((top + bottom) / height) * 100.0,
+            )
+        if theme_style == "boarding_pass":
+            outer = max(1, round(short_side * 0.064))
+            pad_in = max(1, round(short_side * 0.044))
+            side = outer + pad_in
+            top = outer + pad_in
+            bottom = outer + pad_in + max(1, round(short_side * 0.275))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=top,
+                bottom=bottom,
+                canvas_w=width + side * 2,
+                canvas_h=height + top + bottom,
+                matched_ratio_name="旅行登机牌",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((top + bottom) / height) * 100.0,
+            )
+        if theme_style == "newspaper":
+            side = max(1, round(short_side * 0.075))
+            top = max(1, round(short_side * 0.205))
+            bottom = max(1, round(short_side * 0.215))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=top,
+                bottom=bottom,
+                canvas_w=width + side * 2,
+                canvas_h=height + top + bottom,
+                matched_ratio_name="复古报纸",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((top + bottom) / height) * 100.0,
+            )
+        if theme_style == "magazine":
+            side = max(1, round(short_side * 0.088))
+            top = max(1, round(short_side * 0.188))
+            bottom = max(1, round(short_side * 0.165))
+            return FrameLayout(
+                left=side,
+                right=side,
+                top=top,
+                bottom=bottom,
+                canvas_w=width + side * 2,
+                canvas_h=height + top + bottom,
+                matched_ratio_name="时尚杂志",
+                total_w_pct=((side * 2) / width) * 100.0,
+                total_h_pct=((top + bottom) / height) * 100.0,
+            )
 
         left = round(width * (spec.total_w_pct / 2.0))
         right = left
