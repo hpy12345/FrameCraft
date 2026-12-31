@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "GitHub Release tag to attach the Windows EXE to (e.g. v4.0)"
+        description: "GitHub Release tag to attach the Windows EXE to (e.g. v4.1)"
         required: true
-        default: "v4.0"
+        default: "v4.1"
   push:
     tags:
       - "v*"

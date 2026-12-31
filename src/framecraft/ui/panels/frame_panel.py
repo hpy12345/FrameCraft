@@ -41,6 +41,7 @@ def _color_dot_icon(hex_color: str) -> QIcon:
 
 class FramePanel(QGroupBox):
     config_changed = Signal()
+    auto_color_requested = Signal()
 
     def __init__(self, cfg: FrameConfig, parent: QWidget | None = None) -> None:
         super().__init__("画框设置", parent)
@@ -91,12 +92,18 @@ class FramePanel(QGroupBox):
         solid_lay.addLayout(preset_row)
 
         color_row = QHBoxLayout()
+        color_row.setSpacing(6)
         lbl_col = QLabel("画框颜色")
         lbl_col.setObjectName("mutedLabel")
         self._color_btn = ColorButton(cfg.color)
         self._color_btn.color_changed.connect(self._on_color_changed)
+        self._btn_auto_color = QPushButton("✨ 随图取色")
+        self._btn_auto_color.setObjectName("compactButton")
+        self._btn_auto_color.setToolTip("根据当前照片主色调，一键循环推荐 3 套高对比画框与水印配色（浅调画廊 / 深调暗房 / 氛围衬色）")
+        self._btn_auto_color.clicked.connect(self.auto_color_requested.emit)
         color_row.addWidget(lbl_col)
         color_row.addWidget(self._color_btn, 1)
+        color_row.addWidget(self._btn_auto_color)
         solid_lay.addLayout(color_row)
         root.addWidget(self._solid_box)
 

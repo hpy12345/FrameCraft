@@ -186,9 +186,12 @@ class BatchExportDialog(QDialog):
         self.setWindowTitle("批量高画质导出")
         self.setMinimumSize(490, 320)
         self._photos = list(photos)
+        self._photo_by_path: dict[str, PhotoItem] = {str(p.path): p for p in self._photos}
         self._config = config
         self._renderer = renderer
         self._results: list[ExportResult] = []
+        self._succeeded_by_src: dict[str, ExportResult] = {}
+        self._failed_photos: list[PhotoItem] = []
         self._last_output_dir: Path | None = None
         self._next_idx = 0
         self._cancelled = False
@@ -219,6 +222,10 @@ class BatchExportDialog(QDialog):
         lay.addWidget(self._log, 1)
 
         btns = QHBoxLayout()
+        self._btn_retry = QPushButton("重试失败项")
+        self._btn_retry.setVisible(False)
+        self._btn_retry.clicked.connect(self._retry_failed)
+        btns.addWidget(self._btn_retry)
         btns.addStretch(1)
         self._btn_open = QPushButton("打开导出目录")
         self._btn_open.setEnabled(False)
@@ -274,37 +281,76 @@ class BatchExportDialog(QDialog):
             return
         self._handle_result(res)
 
-    def _handle_result(self, res: ExportResult) -> None:
-        self._in_flight = False
+    def _record_result(self, res: ExportResult) -> None:
         self._results.append(res)
-        self._next_idx += 1
-        self._bar.setValue(self._next_idx)
-
+        src_key = str(res.source)
         if res.ok and res.output:
+            self._succeeded_by_src[src_key] = res
+            self._failed_photos = [p for p in self._failed_photos if str(p.path) != src_key]
             self._last_output_dir = res.output.parent
             extra = f" — {res.message}" if res.message and res.message != "导出成功" else ""
             self._log.append(f"✓ {res.source.name} → {res.output.name} ({res.canvas_w}×{res.canvas_h}){extra}")
         else:
+            photo_obj = self._photo_by_path.get(src_key)
+            if photo_obj is not None and all(str(p.path) != src_key for p in self._failed_photos):
+                self._failed_photos.append(photo_obj)
             self._log.append(f"✗ {res.source.name}：{res.message}")
 
+    def _drain_done_queue(self) -> None:
+        while True:
+            try:
+                res = self._done_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._in_flight = False
+            self._record_result(res)
+
+    def _handle_result(self, res: ExportResult) -> None:
+        self._in_flight = False
+        self._record_result(res)
+        self._next_idx += 1
+        self._bar.setValue(self._next_idx)
         QTimer.singleShot(0, self._dispatch_next)
 
     def _finish(self) -> None:
         self._poll_timer.stop()
         self._executor.shutdown(wait=False)
-        ok_count = sum(1 for r in self._results if r.ok)
-        fail_count = len(self._results) - ok_count
+        ok_count = len(self._succeeded_by_src)
+        fail_count = len(self._failed_photos)
         prefix = "已取消" if self._cancelled else "导出完成"
         self._status.setText(f"{prefix}：成功 {ok_count} 张，失败 {fail_count} 张")
         self._btn_open.setEnabled(self._last_output_dir is not None)
+        self._btn_retry.setVisible(fail_count > 0)
+        self._btn_retry.setText(f"重试失败项 ({fail_count})")
+        self._btn_retry.setEnabled(fail_count > 0)
         self._btn_close.setText("完成")
         self._btn_close.setEnabled(True)
         self._btn_close.setObjectName("primaryButton")
         self._btn_close.style().unpolish(self._btn_close)
         self._btn_close.style().polish(self._btn_close)
 
+    def _retry_failed(self) -> None:
+        if not self._failed_photos or self._in_flight:
+            return
+        retry_list = list(self._failed_photos)
+        self._failed_photos.clear()
+        self._photos = retry_list
+        self._next_idx = 0
+        self._cancelled = False
+        self._bar.setRange(0, max(1, len(retry_list)))
+        self._bar.setValue(0)
+        self._btn_retry.setVisible(False)
+        self._btn_close.setText("取消")
+        self._btn_close.setObjectName("")
+        self._btn_close.style().unpolish(self._btn_close)
+        self._btn_close.style().polish(self._btn_close)
+        self._log.append(f"─── 开始重试 {len(retry_list)} 张失败照片 ───")
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fc-export-retry")
+        self._poll_timer.start()
+        QTimer.singleShot(0, self._dispatch_next)
+
     def succeeded_paths(self) -> set[str]:
-        return {str(r.source) for r in self._results if r.ok}
+        return set(self._succeeded_by_src.keys())
 
     def _open_output(self) -> None:
         if self._last_output_dir and self._last_output_dir.exists():
@@ -317,8 +363,10 @@ class BatchExportDialog(QDialog):
             self._status.setText("正在等待当前照片写入完成...")
             self._btn_close.setEnabled(False)
             self._executor.shutdown(wait=True, cancel_futures=True)
+            self._drain_done_queue()
         else:
             self._executor.shutdown(wait=False, cancel_futures=True)
+            self._drain_done_queue()
         self.accept()
 
     def closeEvent(self, event) -> None:

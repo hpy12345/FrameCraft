@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QMenu,
     QMessageBox,
     QPushButton,
     QWidget,
@@ -60,10 +64,21 @@ class StylePresetBar(QFrame):
         self._btn_remove.setObjectName("compactButton")
         self._btn_remove.clicked.connect(self._on_delete_or_reset)
 
+        self._btn_share = QPushButton("分享")
+        self._btn_share.setObjectName("compactButton")
+        self._btn_share.setToolTip("导出单个预设 JSON 分享给他人，或导入他人分享的预设")
+        share_menu = QMenu(self)
+        act_exp = share_menu.addAction("导出当前预设 (.json)…")
+        act_imp = share_menu.addAction("导入预设 (.json)…")
+        act_exp.triggered.connect(self._on_export_preset)
+        act_imp.triggered.connect(self._on_import_preset)
+        self._btn_share.setMenu(share_menu)
+
         lay.addWidget(self._combo, 1)
         lay.addWidget(self._btn_save)
         lay.addWidget(self._btn_save_as)
         lay.addWidget(self._btn_remove)
+        lay.addWidget(self._btn_share)
 
         self.refresh()
 
@@ -162,3 +177,39 @@ class StylePresetBar(QFrame):
             self._pm.delete_custom(name)
             self.refresh()
             self.status_message.emit(f"已删除样式：{name}")
+
+    def _on_export_preset(self) -> None:
+        name = self._combo.currentData()
+        if not name:
+            return
+        safe_stem = "".join(c if c not in '\\/:*?"<>|' else "_" for c in str(name)).strip() or "preset"
+        path_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出单个样式预设",
+            f"{safe_stem}.json",
+            "影框印记预设 (*.json)",
+        )
+        if not path_str:
+            return
+        try:
+            out = self._pm.export_single_preset(str(name), Path(path_str))
+            self.status_message.emit(f"✓ 已导出预设：{out.name}")
+        except Exception as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
+
+    def _on_import_preset(self) -> None:
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "导入样式预设",
+            "",
+            "影框印记预设 (*.json)",
+        )
+        if not path_str:
+            return
+        try:
+            imported = self._pm.import_single_preset(Path(path_str))
+            self.refresh(select_name=imported.name)
+            self.preset_applied.emit(imported)
+            self.status_message.emit(f"✓ 已导入并应用预设：{imported.name}")
+        except Exception as exc:
+            QMessageBox.warning(self, "导入失败", f"无法导入预设文件：{exc}")

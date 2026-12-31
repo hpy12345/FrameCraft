@@ -565,3 +565,74 @@ class PresetManager:
                 self._save()
                 return True
         return False
+
+    def export_single_preset(self, name: str, target_path: Path) -> Path:
+        """Export one preset to a shareable JSON file (strictly excludes API keys & export dirs)."""
+        from framecraft.models.ai_blueprint import sanitize_blueprint
+
+        preset = self.get_by_name(name)
+        if preset is None:
+            raise ValueError(f"未找到预设：{name}")
+
+        theme_dict = copy.deepcopy(preset.theme) if isinstance(preset.theme, dict) else asdict(ThemeWatermarkConfig())
+        if theme_dict.get("style") == "ai_custom" and isinstance(theme_dict.get("ai_blueprint"), dict):
+            theme_dict["ai_blueprint"] = sanitize_blueprint(theme_dict["ai_blueprint"])
+
+        payload = {
+            "format": "framecraft-preset",
+            "schema_version": 2,
+            "preset": {
+                "name": preset.name,
+                "frame": copy.deepcopy(preset.frame),
+                "brand": copy.deepcopy(preset.brand),
+                "exif": copy.deepcopy(preset.exif),
+                "signature": copy.deepcopy(preset.signature),
+                "theme": theme_dict,
+                "watermark_order": normalize_watermark_order(preset.watermark_order),
+            },
+        }
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return target_path
+
+    def import_single_preset(self, source_path: Path) -> StylePreset:
+        """Import a shared preset JSON safely (sanitizes AI SVGs & deduplicates colliding names)."""
+        from framecraft.models.ai_blueprint import sanitize_blueprint
+
+        raw = json.loads(source_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("预设文件格式无效：根节点必须是 JSON 对象")
+
+        item = raw.get("preset") if isinstance(raw.get("preset"), dict) else raw
+        if not isinstance(item, dict) or not any(k in item for k in ("frame", "theme", "brand", "signature")):
+            raise ValueError("该 JSON 不是有效的影框印记预设文件")
+
+        base_name = str(item.get("name") or source_path.stem or "导入预设").strip()[:40]
+        existing_names = {p.name for p in self.list_presets()}
+        final_name = base_name
+        if final_name in existing_names:
+            cand = f"{base_name} (导入)"
+            n = 2
+            while cand in existing_names:
+                cand = f"{base_name} (导入 {n})"
+                n += 1
+            final_name = cand
+
+        theme_raw = _filter_kwargs(ThemeWatermarkConfig, item.get("theme"))
+        if theme_raw.get("style") == "ai_custom" and isinstance(theme_raw.get("ai_blueprint"), dict):
+            theme_raw["ai_blueprint"] = sanitize_blueprint(theme_raw["ai_blueprint"])
+
+        preset = StylePreset(
+            name=final_name,
+            frame=asdict(FrameConfig(**_filter_kwargs(FrameConfig, item.get("frame")))),
+            brand=asdict(BrandWatermarkConfig(**_filter_kwargs(BrandWatermarkConfig, item.get("brand")))),
+            exif=asdict(ExifWatermarkConfig(**_filter_kwargs(ExifWatermarkConfig, item.get("exif")))),
+            signature=asdict(SignatureWatermarkConfig(**_filter_kwargs(SignatureWatermarkConfig, item.get("signature")))),
+            theme=asdict(ThemeWatermarkConfig(**theme_raw)),
+            watermark_order=normalize_watermark_order(item.get("watermark_order")),
+            is_builtin=False,
+            is_modified=False,
+        )
+        self._customs.append(preset)
+        self._save()
+        return preset

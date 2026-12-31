@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
 from framecraft import __app_name__, __app_name_en__, __version__
 from framecraft.core.ai_client import encode_pil_image_data_url
 from framecraft.core.canvas_elements import align_selected_elements, apply_canvas_delta_to_config
+from framecraft.core.color_mgmt import generate_photo_color_schemes
 from framecraft.core.font_manager import FontManager
 from framecraft.core.frame_math import compute_frame_margins
 from framecraft.core.image_service import ImageService
@@ -123,6 +125,12 @@ class MainWindow(QMainWindow):
         self._scope_syncing: bool = False
         self._ai_dialog: AiWatermarkDialog | None = None
         self._last_preview_layout = None
+        self._auto_color_idx: int = 0
+        self._auto_color_photo_key: str = ""
+        self._undo_stack: list[dict] = []
+        self._redo_stack: list[dict] = []
+        self._max_undo: int = 60
+        self._last_visual_snapshot: dict = extract_visual_dict(self._active_cfg)
 
         # Generous 24-photo main-thread QPixmap LRU cache + single-entry blur bg cache
         self._pixmap_cache: OrderedDict[str, QPixmap] = OrderedDict()
@@ -152,6 +160,12 @@ class MainWindow(QMainWindow):
         self._overlay_timer.setSingleShot(True)
         self._overlay_timer.setInterval(8)
         self._overlay_timer.timeout.connect(self._refresh_scene_overlay)
+
+        # 450ms undo coalescer merges continuous slider/keyboard edits into one clean Ctrl+Z step
+        self._undo_commit_timer = QTimer(self)
+        self._undo_commit_timer.setSingleShot(True)
+        self._undo_commit_timer.setInterval(450)
+        self._undo_commit_timer.timeout.connect(self._commit_undo_snapshot)
 
         # 15ms switch coalescer drops intermediate uncached clicks during fast scrolling/tapping
         self._switch_timer = QTimer(self)
@@ -307,6 +321,7 @@ class MainWindow(QMainWindow):
 
         self._frame_panel = FramePanel(self._active_cfg.frame)
         self._frame_panel.config_changed.connect(self._on_config_changed)
+        self._frame_panel.auto_color_requested.connect(self._apply_auto_color_scheme)
 
         self._watermark_panel = WatermarkPanel(self._active_cfg, self._fm)
         self._watermark_panel.config_changed.connect(self._on_config_changed)
@@ -363,21 +378,38 @@ class MainWindow(QMainWindow):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
+        mods = event.modifiers()
+        ctrl = bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier))
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        fw = QApplication.focusWidget()
+
+        if ctrl and key == Qt.Key.Key_Z and not isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit)):
+            if shift:
+                self.redo_visual_change()
+            else:
+                self.undo_visual_change()
+            event.accept()
+            return
+        if ctrl and key == Qt.Key.Key_Y and not isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit)):
+            self.redo_visual_change()
+            event.accept()
+            return
+
         if key == Qt.Key.Key_Escape and self._canvas.selected_ids():
             self._canvas.clear_selection(emit_signal=True)
             event.accept()
             return
         if key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right):
-            fw = QApplication.focusWidget()
-            if not isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox, QTextEdit, QAbstractSlider)):
+            if not isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox, QTextEdit, QPlainTextEdit, QAbstractSlider)):
                 sel_ids = self._canvas.selected_ids()
                 if sel_ids and self._last_preview_layout is not None:
-                    step_frac = 0.01 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 0.0025
+                    step_frac = 0.01 if shift else 0.0025
                     cw = float(max(1, self._last_preview_layout.canvas_w))
                     ch = float(max(1, self._last_preview_layout.canvas_h))
                     dx = (-cw * step_frac) if key == Qt.Key.Key_Left else ((cw * step_frac) if key == Qt.Key.Key_Right else 0.0)
                     dy = (-ch * step_frac) if key == Qt.Key.Key_Up else ((ch * step_frac) if key == Qt.Key.Key_Down else 0.0)
                     self._on_canvas_elements_dragged(sel_ids, dx, dy)
+                    self._undo_commit_timer.start()
                     event.accept()
                     return
                 delta = -1 if key in (Qt.Key.Key_Up, Qt.Key.Key_Left) else 1
@@ -385,6 +417,100 @@ class MainWindow(QMainWindow):
                 event.accept()
                 return
         super().keyPressEvent(event)
+
+    # ---------------- Global Undo / Redo & Auto Color ----------------
+    def _reset_undo_baseline(self) -> None:
+        self._undo_commit_timer.stop()
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._last_visual_snapshot = extract_visual_dict(self._active_cfg)
+
+    def _commit_undo_snapshot(self) -> None:
+        self._undo_commit_timer.stop()
+        cur = extract_visual_dict(self._active_cfg)
+        if cur != self._last_visual_snapshot:
+            self._undo_stack.append(copy.deepcopy(self._last_visual_snapshot))
+            if len(self._undo_stack) > self._max_undo:
+                self._undo_stack.pop(0)
+            self._redo_stack.clear()
+            self._last_visual_snapshot = cur
+
+    def _restore_visual_snapshot(self, snap: dict) -> None:
+        self._undo_commit_timer.stop()
+        self._active_cfg.frame = FrameConfig(**_filter_kwargs(FrameConfig, snap.get("frame")))
+        self._active_cfg.brand = BrandWatermarkConfig(**_filter_kwargs(BrandWatermarkConfig, snap.get("brand")))
+        self._active_cfg.exif = ExifWatermarkConfig(**_filter_kwargs(ExifWatermarkConfig, snap.get("exif")))
+        self._active_cfg.signature = SignatureWatermarkConfig(
+            **_filter_kwargs(SignatureWatermarkConfig, snap.get("signature"))
+        )
+        self._active_cfg.theme = ThemeWatermarkConfig(**copy.deepcopy(_filter_kwargs(ThemeWatermarkConfig, snap.get("theme"))))
+        self._active_cfg.watermark_order = normalize_watermark_order(snap.get("watermark_order"))
+        self._ensure_default_fonts(self._active_cfg)
+        self._persist_active_override_if_needed()
+        self._frame_panel.sync_from_config(self._active_cfg.frame)
+        self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
+        self._watermark_panel.sync_from_config(self._active_cfg)
+        self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
+        self._refresh_scene_overlay(reset_fit=False)
+        self._last_visual_snapshot = extract_visual_dict(self._active_cfg)
+
+    def undo_visual_change(self) -> bool:
+        self._commit_undo_snapshot()
+        if not self._undo_stack:
+            self._show_status_toast("已到达最早一步，无可撤销操作")
+            return False
+        cur = extract_visual_dict(self._active_cfg)
+        prev = self._undo_stack.pop()
+        self._redo_stack.append(cur)
+        self._restore_visual_snapshot(prev)
+        self._show_status_toast(f"↩ 已撤销（还可撤回 {len(self._undo_stack)} 步）")
+        return True
+
+    def redo_visual_change(self) -> bool:
+        if not self._redo_stack:
+            self._show_status_toast("无可重做操作")
+            return False
+        cur = extract_visual_dict(self._active_cfg)
+        nxt = self._redo_stack.pop()
+        self._undo_stack.append(cur)
+        self._restore_visual_snapshot(nxt)
+        self._show_status_toast(f"↪ 已重做（还可重做 {len(self._redo_stack)} 步）")
+        return True
+
+    def _apply_auto_color_scheme(self) -> None:
+        photo = self._current_photo()
+        if photo is None:
+            self._show_status_toast("请先导入并选中一张照片，再使用「随图取色」")
+            return
+        schemes = generate_photo_color_schemes(photo.path)
+        if not schemes:
+            return
+        pkey = str(photo.path)
+        if pkey != self._auto_color_photo_key:
+            self._auto_color_photo_key = pkey
+            self._auto_color_idx = 0
+        scheme = schemes[self._auto_color_idx % len(schemes)]
+        shown_idx = (self._auto_color_idx % len(schemes)) + 1
+        self._auto_color_idx = (self._auto_color_idx + 1) % len(schemes)
+
+        self._commit_undo_snapshot()
+        self._active_cfg.frame.enabled = True
+        self._active_cfg.frame.style = "solid"
+        self._active_cfg.frame.color = scheme["frame_color"]
+        self._active_cfg.brand.color = scheme["text_color"]
+        self._active_cfg.exif.color = scheme["text_color"]
+        self._active_cfg.signature.color = scheme["text_color"]
+        if self._active_cfg.theme.style not in ("none", "ai_custom"):
+            self._active_cfg.theme.accent_color = scheme["accent_color"]
+
+        self._persist_active_override_if_needed()
+        self._frame_panel.sync_from_config(self._active_cfg.frame)
+        self._watermark_panel.sync_from_config(self._active_cfg)
+        self._refresh_scene_overlay(reset_fit=False)
+        self._commit_undo_snapshot()
+        self._show_status_toast(
+            f"✨ 随图取色 ({shown_idx}/{len(schemes)})：{scheme['name']} · 画框 {scheme['frame_color']} / 文字 {scheme['text_color']}"
+        )
 
     def _current_photo(self) -> PhotoItem | None:
         if 0 <= self._current_index < len(self._photos):
@@ -400,6 +526,7 @@ class MainWindow(QMainWindow):
         self._frame_panel.update_photo_readout(self._current_photo(), cfg.theme.style)
         self._watermark_panel.sync_from_config(cfg)
         self._status_font.setText(f"签名字体：{cfg.signature.font_family}")
+        self._reset_undo_baseline()
 
     def _sync_scope_ui(self) -> None:
         photo = self._current_photo()
@@ -852,6 +979,7 @@ class MainWindow(QMainWindow):
     def _on_canvas_drag_finished(self) -> None:
         self._persist_active_override_if_needed()
         self._watermark_panel.sync_positions_only(self._active_cfg)
+        self._commit_undo_snapshot()
 
     def _on_panel_focus_requested(self, element_id: str) -> None:
         if not element_id:
@@ -880,6 +1008,7 @@ class MainWindow(QMainWindow):
             self._persist_active_override_if_needed()
             self._watermark_panel.sync_positions_only(self._active_cfg)
             self._refresh_scene_overlay(reset_fit=False)
+            self._commit_undo_snapshot()
             names = {
                 "left": "左对齐",
                 "h_center": "水平居中对齐",
@@ -892,6 +1021,7 @@ class MainWindow(QMainWindow):
             self._show_status_toast(f"✓ {names.get(action, '已对齐')}")
 
     def _apply_preset(self, preset: StylePreset) -> None:
+        self._commit_undo_snapshot()
         preset.apply_to(self._active_cfg)
         self._ensure_default_fonts(self._active_cfg)
         self._persist_active_override_if_needed()
@@ -905,6 +1035,7 @@ class MainWindow(QMainWindow):
             self._inspector_tabs.setCurrentIndex(1)
         self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         self._refresh_scene_overlay(reset_fit=False)
+        self._commit_undo_snapshot()
 
     def _open_ai_studio(self) -> None:
         if self._ai_dialog is None:
@@ -964,6 +1095,7 @@ class MainWindow(QMainWindow):
             return None
 
     def _on_ai_blueprint_generated(self, payload: dict) -> None:
+        self._commit_undo_snapshot()
         _bp, summary = apply_ai_response_to_config(payload, self._active_cfg)
         self._ensure_default_fonts(self._active_cfg)
         self._persist_active_override_if_needed()
@@ -973,23 +1105,11 @@ class MainWindow(QMainWindow):
         self._inspector_tabs.setCurrentIndex(1)
         self._watermark_panel.select_theme_tab(True)
         self._refresh_scene_overlay(reset_fit=False)
+        self._commit_undo_snapshot()
         self._show_status_toast(f"✨ {summary}")
 
     def _on_ai_rollback(self, prev_visual: dict) -> None:
-        self._active_cfg.frame = FrameConfig(**_filter_kwargs(FrameConfig, prev_visual.get("frame")))
-        self._active_cfg.brand = BrandWatermarkConfig(**_filter_kwargs(BrandWatermarkConfig, prev_visual.get("brand")))
-        self._active_cfg.exif = ExifWatermarkConfig(**_filter_kwargs(ExifWatermarkConfig, prev_visual.get("exif")))
-        self._active_cfg.signature = SignatureWatermarkConfig(
-            **_filter_kwargs(SignatureWatermarkConfig, prev_visual.get("signature"))
-        )
-        self._active_cfg.theme = ThemeWatermarkConfig(**_filter_kwargs(ThemeWatermarkConfig, prev_visual.get("theme")))
-        self._active_cfg.watermark_order = normalize_watermark_order(prev_visual.get("watermark_order"))
-        self._ensure_default_fonts(self._active_cfg)
-        self._persist_active_override_if_needed()
-        self._frame_panel.sync_from_config(self._active_cfg.frame)
-        self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
-        self._watermark_panel.sync_from_config(self._active_cfg)
-        self._refresh_scene_overlay(reset_fit=False)
+        self._restore_visual_snapshot(prev_visual)
         self._show_status_toast("已撤回至上一轮水印配置")
 
     def _on_ai_save_preset(self, name: str) -> None:
@@ -1006,6 +1126,7 @@ class MainWindow(QMainWindow):
         self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         if not self._overlay_timer.isActive():
             self._overlay_timer.start()
+        self._undo_commit_timer.start()
 
     def _on_export_config_changed(self) -> None:
         photo = self._current_photo()
@@ -1092,6 +1213,7 @@ class MainWindow(QMainWindow):
         if self._ai_dialog is not None:
             self._ai_dialog.close()
         self._overlay_timer.stop()
+        self._undo_commit_timer.stop()
         self._switch_timer.stop()
         self._poll_timer.stop()
         self._image_service.shutdown()

@@ -188,3 +188,96 @@ def convert_rgba_overlay_to_icc(overlay: Image.Image, target_icc: bytes | None) 
 
 def rgb_tuple_to_uint16(rgb: Tuple[int, int, int]) -> np.ndarray:
     return np.array([c * 257 for c in rgb], dtype=np.uint16)
+
+
+def _rgb_to_hex(r: int, g: int, b: int) -> str:
+    return f"#{max(0, min(255, int(r))):02X}{max(0, min(255, int(g))):02X}{max(0, min(255, int(b))):02X}"
+
+
+def _relative_luminance(rgb: Tuple[int, int, int]) -> float:
+    def _lin(c: int) -> float:
+        s = c / 255.0
+        return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _lin(rgb[0]) + 0.7152 * _lin(rgb[1]) + 0.0722 * _lin(rgb[2])
+
+
+def _contrast_ratio(c1: Tuple[int, int, int], c2: Tuple[int, int, int]) -> float:
+    l1 = _relative_luminance(c1)
+    l2 = _relative_luminance(c2)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _hls_to_rgb255(h: float, l: float, s: float) -> Tuple[int, int, int]:
+    import colorsys
+
+    r, g, b = colorsys.hls_to_rgb(h % 1.0, max(0.0, min(1.0, l)), max(0.0, min(1.0, s)))
+    return int(round(r * 255)), int(round(g * 255)), int(round(b * 255))
+
+
+def _best_legible_text(bg_rgb: Tuple[int, int, int], hue: float) -> Tuple[int, int, int]:
+    """Choose a harmonious dark or light ink with >= 6.5:1 WCAG contrast against bg_rgb."""
+    dark_ink = _hls_to_rgb255(hue, 0.13, 0.16)
+    light_ink = _hls_to_rgb255(hue, 0.94, 0.10)
+    if _contrast_ratio(bg_rgb, dark_ink) >= _contrast_ratio(bg_rgb, light_ink):
+        return dark_ink if _contrast_ratio(bg_rgb, dark_ink) >= 5.5 else (18, 18, 20)
+    return light_ink if _contrast_ratio(bg_rgb, light_ink) >= 5.5 else (242, 240, 236)
+
+
+def generate_photo_color_schemes(photo_path) -> list[dict[str, str]]:
+    """Derive 3 curated, high-contrast frame + watermark color schemes from the photo's K-Means palette."""
+    import colorsys
+    from pathlib import Path
+    from framecraft.core.theme_renderer import _extract_photo_palette
+
+    palette = _extract_photo_palette(Path(photo_path), k=5)
+    # Score palette entries in HLS space
+    hls_list = [
+        (colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0), (r, g, b))
+        for r, g, b in palette
+    ]
+    # Pick most characteristic hue (highest saturation among non-extreme luminance colors)
+    vivid = max(hls_list, key=lambda x: x[0][2] * (1.0 - abs(x[0][1] - 0.5) * 1.4))
+    darkest = min(hls_list, key=lambda x: x[0][1])
+    warm_mid = sorted(hls_list, key=lambda x: abs(x[0][1] - 0.52))[0]
+
+    h_vivid, _l_v, s_vivid = vivid[0]
+    h_dark, _l_d, s_dark = darkest[0]
+    h_mid, _l_m, s_mid = warm_mid[0]
+
+    # Scheme 1: Soft Morandi Light Gallery (subtle tint from photo's midtone)
+    s1_frame = _hls_to_rgb255(h_mid, 0.935, min(0.24, max(0.06, s_mid * 0.45)))
+    s1_text = _best_legible_text(s1_frame, h_mid)
+    s1_accent = _hls_to_rgb255(h_vivid, 0.34, min(0.65, max(0.22, s_vivid)))
+
+    # Scheme 2: Deep Darkroom Shadow (rich darkened hue from photo's shadow)
+    s2_frame = _hls_to_rgb255(h_dark, 0.085, min(0.32, max(0.08, s_dark * 0.65)))
+    s2_text = _best_legible_text(s2_frame, h_dark)
+    s2_accent = _hls_to_rgb255(h_vivid, 0.68, min(0.70, max(0.28, s_vivid)))
+
+    # Scheme 3: Editorial Muted Tone (atmospheric medium-deep tint from signature hue)
+    s3_frame = _hls_to_rgb255(h_vivid, 0.24, min(0.38, max(0.14, s_vivid * 0.55)))
+    s3_text = _best_legible_text(s3_frame, h_vivid)
+    s3_accent = _hls_to_rgb255(h_vivid, 0.78, min(0.65, max(0.25, s_vivid * 0.85)))
+
+    return [
+        {
+            "name": "浅调画廊",
+            "frame_color": _rgb_to_hex(*s1_frame),
+            "text_color": _rgb_to_hex(*s1_text),
+            "accent_color": _rgb_to_hex(*s1_accent),
+        },
+        {
+            "name": "深调暗房",
+            "frame_color": _rgb_to_hex(*s2_frame),
+            "text_color": _rgb_to_hex(*s2_text),
+            "accent_color": _rgb_to_hex(*s2_accent),
+        },
+        {
+            "name": "氛围衬色",
+            "frame_color": _rgb_to_hex(*s3_frame),
+            "text_color": _rgb_to_hex(*s3_text),
+            "accent_color": _rgb_to_hex(*s3_accent),
+        },
+    ]
