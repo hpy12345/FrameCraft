@@ -40,7 +40,11 @@ from framecraft.core.logo_manager import (
     is_dark_hex_color,
     resolve_brand_logo,
 )
-from framecraft.core.theme_renderer import render_theme_pil_stamps, render_theme_qimage_stamps
+from framecraft.core.theme_renderer import (
+    compute_theme_interactive_elements,
+    render_theme_pil_stamps,
+    render_theme_qimage_stamps,
+)
 from framecraft.models.config import AppConfig, FrameConfig, normalize_watermark_order
 from framecraft.models.photo_item import PhotoItem
 
@@ -1080,11 +1084,16 @@ class PhotoRenderer:
         layout: FrameLayout,
         config: AppConfig,
     ) -> list[CanvasElement]:
-        """Return all selectable/draggable watermark & AI elements in canvas px coordinates (draw order)."""
+        """Return all selectable/draggable watermark, built-in theme & AI elements in canvas px coordinates."""
         elements: list[CanvasElement] = []
         elements.extend(
             compute_blueprint_element_rects(
                 photo, layout, config, self.font_manager, _get_cached_png_qimage
+            )
+        )
+        elements.extend(
+            compute_theme_interactive_elements(
+                photo, layout, config, self.font_manager
             )
         )
         base_z = len(elements)

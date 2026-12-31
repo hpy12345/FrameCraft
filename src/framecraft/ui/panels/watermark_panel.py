@@ -273,6 +273,8 @@ class WatermarkPanel(QWidget):
             self._set_active_page(_PAGE_EXIF)
         elif eid == "native:signature":
             self._set_active_page(_PAGE_SIGNATURE)
+        elif eid.startswith("theme:"):
+            self._set_active_page(_PAGE_THEME)
         elif eid.startswith("ai:"):
             try:
                 ai_idx = int(eid.split(":", 1)[1])

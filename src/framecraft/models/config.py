@@ -206,6 +206,7 @@ class ThemeWatermarkConfig:
     quartz_on_photo: bool = True
     opacity: float = 1.0
     ai_blueprint: dict[str, Any] | None = None
+    item_offsets: dict[str, list[float]] = field(default_factory=dict)
 
 
 @dataclass

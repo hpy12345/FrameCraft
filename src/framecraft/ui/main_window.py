@@ -887,10 +887,14 @@ class MainWindow(QMainWindow):
         preset.apply_to(self._active_cfg)
         self._ensure_default_fonts(self._active_cfg)
         self._persist_active_override_if_needed()
+        self._canvas.clear_selection(emit_signal=False)
+        self._watermark_panel.set_canvas_selection([], {})
         self._frame_panel.sync_from_config(self._active_cfg.frame)
         self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
         self._watermark_panel.sync_from_config(self._active_cfg)
         self._watermark_panel.select_theme_tab(self._active_cfg.theme.style != "none")
+        if self._active_cfg.theme.style != "none":
+            self._inspector_tabs.setCurrentIndex(1)
         self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         self._refresh_scene_overlay(reset_fit=False)
 

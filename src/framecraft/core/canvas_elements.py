@@ -262,6 +262,20 @@ def apply_canvas_delta_to_config(
         el["y_pct"] = round(max(-20.0, min(120.0, float(el.get("y_pct", 50.0)) + dy_pct)), 2)
         return True
 
+    if element.element_id.startswith("theme:"):
+        parts = element.element_id.split(":", 2)
+        if len(parts) == 3:
+            slot_key = parts[2]
+            if not isinstance(config.theme.item_offsets, dict):
+                config.theme.item_offsets = {}
+            cur = config.theme.item_offsets.get(slot_key)
+            ox = float(cur[0]) if isinstance(cur, (list, tuple)) and len(cur) >= 2 else 0.0
+            oy = float(cur[1]) if isinstance(cur, (list, tuple)) and len(cur) >= 2 else 0.0
+            nx = round(max(-100.0, min(100.0, ox + (dx_px / cw) * 100.0)), 3)
+            ny = round(max(-100.0, min(100.0, oy + (dy_px / ch) * 100.0)), 3)
+            config.theme.item_offsets[slot_key] = [nx, ny]
+            return True
+
     return False
 
 
@@ -295,6 +309,11 @@ def align_selected_elements(
                 config.signature.offset_x_pct = 0.0
                 config.signature.offset_y_pct = 0.0
                 changed = True
+            elif el.element_id.startswith("theme:"):
+                parts = el.element_id.split(":", 2)
+                if len(parts) == 3 and isinstance(config.theme.item_offsets, dict):
+                    config.theme.item_offsets.pop(parts[2], None)
+                    changed = True
             elif el.element_id.startswith("ai:"):
                 # Center AI element cleanly in its region
                 rr = el.region_rect

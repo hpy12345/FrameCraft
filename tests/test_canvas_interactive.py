@@ -129,3 +129,64 @@ def test_direct_drag_and_multi_select_alignment_for_native_and_ai(tmp_path: Path
 
     win.close()
     qapp.processEvents()
+
+
+def test_all_13_builtin_theme_presets_are_interactive_draggable_and_alignable(tmp_path: Path, font_manager: FontManager, qapp):
+    """Every single one of the 13 built-in theme presets exposes clickable/draggable canvas components."""
+    img_path = tmp_path / "theme_canvas.jpg"
+    Image.new("RGB", (1200, 800), (50, 75, 100)).save(str(img_path), format="JPEG")
+    photo = inspect_photo_metadata(img_path)
+    photo.exif.brand_key = "nikon"
+    photo.exif.brand_display = "Nikon"
+    photo.exif.model = "Nikon Z 8"
+    photo.exif.focal_length = "50mm"
+    photo.exif.aperture = "f/2.8"
+    photo.exif.shutter = "1/500s"
+    photo.exif.iso = "ISO 100"
+    photo.exif.date_taken = "2026.12.31"
+
+    pm = PresetManager(path=tmp_path / "p_13themes.json")
+    renderer = PhotoRenderer(font_manager)
+
+    builtin_theme_names = [
+        "国家地理 · 经典黄框",
+        "胶片底片 · 35mm齿孔",
+        "电影宽幕 · 双语字幕",
+        "美术馆签 · 藏品装裱",
+        "复古机背 · 发光日期",
+        "取景暗框 · 光学标尺",
+        "潘通色卡 · 自动配色",
+        "中式卷轴 · 宣纸朱印",
+        "音乐唱片 · 播放卡片",
+        "复古邮票 · 锯齿邮戳",
+        "旅行票根 · 登机卡片",
+        "复古报纸 · 头版画报",
+        "时尚杂志 · 封面画报",
+    ]
+    for name in builtin_theme_names:
+        preset = pm.get_by_name(name)
+        assert preset is not None, f"Missing preset {name}"
+        cfg = AppConfig()
+        preset.apply_to(cfg)
+        layout = compute_frame_margins(1200, 800, cfg.frame, theme_style=cfg.theme.style)
+        els = renderer.compute_interactive_elements(photo, layout, cfg)
+        assert len(els) >= 1, f"Preset {name} returned 0 interactive elements"
+
+        first = els[0]
+        old_cx = first.rect.center().x()
+        moved = apply_canvas_delta_to_config(cfg, layout, first, 40.0, -10.0)
+        assert moved is True
+        els_after = renderer.compute_interactive_elements(photo, layout, cfg)
+        first_after = next(e for e in els_after if e.element_id == first.element_id)
+        assert abs((first_after.rect.center().x() - old_cx) - 40.0) < 1.0
+
+        # Ensure rendering with non-zero item_offsets succeeds cleanly
+        stamps = renderer.render_preview_qpixmaps(photo, layout, cfg)
+        assert len(stamps) >= 1
+
+        # Reset position clears offset back to origin
+        reset_ok = align_selected_elements("reset_pos", [first.element_id], els_after, cfg, layout)
+        assert reset_ok is True
+        els_reset = renderer.compute_interactive_elements(photo, layout, cfg)
+        first_reset = next(e for e in els_reset if e.element_id == first.element_id)
+        assert abs(first_reset.rect.center().x() - old_cx) < 1.0
