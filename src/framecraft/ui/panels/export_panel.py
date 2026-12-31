@@ -193,6 +193,7 @@ class BatchExportDialog(QDialog):
         self._next_idx = 0
         self._cancelled = False
         self._in_flight = False
+        self._reserved_output_paths: set[str] = set()
 
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fc-export")
         self._done_queue: queue.SimpleQueue[ExportResult] = queue.SimpleQueue()
@@ -258,8 +259,10 @@ class BatchExportDialog(QDialog):
         self._in_flight = True
         q = self._done_queue
 
+        reserved = self._reserved_output_paths
+
         def _job() -> None:
-            res = export_photo_with_stamps(photo, eff_cfg, layout, stamps)
+            res = export_photo_with_stamps(photo, eff_cfg, layout, stamps, reserved_paths=reserved)
             q.put(res)
 
         self._executor.submit(_job)
@@ -279,7 +282,8 @@ class BatchExportDialog(QDialog):
 
         if res.ok and res.output:
             self._last_output_dir = res.output.parent
-            self._log.append(f"✓ {res.source.name} → {res.output.name} ({res.canvas_w}×{res.canvas_h})")
+            extra = f" — {res.message}" if res.message and res.message != "导出成功" else ""
+            self._log.append(f"✓ {res.source.name} → {res.output.name} ({res.canvas_w}×{res.canvas_h}){extra}")
         else:
             self._log.append(f"✗ {res.source.name}：{res.message}")
 

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 from framecraft.core.exporter import export_photo
 from framecraft.core.font_manager import FontManager
 from framecraft.core.renderer import PhotoRenderer, find_brand_logo, inspect_photo_metadata
+from framecraft.logging_setup import setup_logging
 from framecraft.models.config import AppConfig
 from framecraft.paths import get_app_icon_path, get_i18n_dir
 from framecraft.ui.main_window import MainWindow
@@ -135,6 +136,7 @@ def main() -> int:
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(sys.argv)
+    setup_logging()
     app.setApplicationName("FrameCraft")
     install_chinese_translator(app)
     app.setStyle("Fusion")

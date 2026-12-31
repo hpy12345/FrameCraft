@@ -114,18 +114,18 @@ def test_direct_drag_and_multi_select_alignment_for_native_and_ai(tmp_path: Path
     ai_ids = [e.element_id for e in ai_els if e.element_id.startswith("ai:")]
     assert len(ai_ids) == 2
 
-    # Selecting ai:1 on canvas immediately switches contextual inspector to ai:1 and shows context bar
-    win._canvas.set_selected_ids(["ai:1"], emit_signal=True)
+    # Selecting ai:t2 on canvas immediately switches contextual inspector to index 1 and shows context bar
+    win._canvas.set_selected_ids([ai_ids[1]], emit_signal=True)
     assert win._inspector_tabs.currentIndex() == 1
     assert win._watermark_panel._cb_ai_el.currentIndex() == 1
     assert not win._watermark_panel._ctx_card.isHidden()
 
-    # Multi-selecting [ai:0, ai:1] and clicking "v_center" aligns their vertical centers together!
-    win._canvas.set_selected_ids(["ai:0", "ai:1"], emit_signal=True)
+    # Multi-selecting [ai:t1, ai:t2] and clicking "v_center" aligns their vertical centers together!
+    win._canvas.set_selected_ids([ai_ids[0], ai_ids[1]], emit_signal=True)
     assert win._watermark_panel._active_page == 4  # multi-selection page
     win._on_align_requested("v_center")
     after_els = {e.element_id: e for e in win._canvas.interactive_elements()}
-    assert abs(after_els["ai:0"].rect.center().y() - after_els["ai:1"].rect.center().y()) < 3.0
+    assert abs(after_els[ai_ids[0]].rect.center().y() - after_els[ai_ids[1]].rect.center().y()) < 3.0
 
     win.close()
     qapp.processEvents()

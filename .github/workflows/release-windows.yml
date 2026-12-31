@@ -1,0 +1,64 @@
+name: Build & Release Windows EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to attach the Windows EXE to (e.g. v4.0)"
+        required: true
+        default: "v4.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+
+      - name: Run unit tests on Windows
+        env:
+          PYTHONPATH: src
+        run: |
+          pytest -v
+
+      - name: Build single-file Windows .exe
+        run: |
+          pyinstaller --clean --noconfirm build_exe.spec
+
+      - name: Smoke test frozen Windows .exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\dist\影框印记_FrameCraft.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+
+      - name: Rename and attach Windows .exe to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $TAG = "${{ github.event.inputs.release_tag || github.ref_name }}"
+          $EXE_NAME = "FrameCraft_${TAG}_Windows_x64.exe"
+          Copy-Item ".\dist\影框印记_FrameCraft.exe" ".\dist\${EXE_NAME}" -Force
+          gh release view "$TAG" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$TAG" ".\dist\${EXE_NAME}" --clobber
+          } else {
+            gh release create "$TAG" ".\dist\${EXE_NAME}" --title "${TAG} - 影框印记 · FrameCraft" --notes "影框印记 FrameCraft ${TAG} 独立安装包（Windows x64 + macOS arm64）。"
+          }

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "GitHub Release tag to attach the macOS DMG to (e.g. v3.1)"
+        description: "GitHub Release tag to attach the macOS DMG to (e.g. v4.0)"
         required: true
-        default: "v3.1"
+        default: "v4.0"
       runner:
         description: "macOS GitHub runner pool"
         required: false

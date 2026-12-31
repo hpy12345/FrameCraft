@@ -234,14 +234,22 @@ def apply_canvas_delta_to_config(
         config.signature.offset_y_pct = max(-100.0, min(100.0, config.signature.offset_y_pct + (dy_px / ch) * 100.0))
         return True
 
-    if element.element_id.startswith("ai:") and element.ai_index is not None:
+    if element.element_id.startswith("ai:"):
         bp = config.theme.ai_blueprint
         if not isinstance(bp, dict):
             return False
         els = bp.get("elements", [])
-        if not (0 <= element.ai_index < len(els)):
+        target_el = None
+        key = element.element_id.split(":", 1)[1]
+        for cand in els:
+            if isinstance(cand, dict) and str(cand.get("id", "")) == key:
+                target_el = cand
+                break
+        if target_el is None and element.ai_index is not None and 0 <= element.ai_index < len(els):
+            target_el = els[element.ai_index]
+        if target_el is None:
             return False
-        el = els[element.ai_index]
+        el = target_el
         rr = element.region_rect
         rw = max(1.0, rr.width())
         rh = max(1.0, rr.height())
@@ -265,15 +273,18 @@ def apply_canvas_delta_to_config(
     if element.element_id.startswith("theme:"):
         parts = element.element_id.split(":", 2)
         if len(parts) == 3:
-            slot_key = parts[2]
+            style_key, slot_key = parts[1], parts[2]
+            scoped_key = f"{style_key}:{slot_key}"
             if not isinstance(config.theme.item_offsets, dict):
                 config.theme.item_offsets = {}
-            cur = config.theme.item_offsets.get(slot_key)
+            cur = config.theme.item_offsets.get(scoped_key)
+            if cur is None:
+                cur = config.theme.item_offsets.get(slot_key)
             ox = float(cur[0]) if isinstance(cur, (list, tuple)) and len(cur) >= 2 else 0.0
             oy = float(cur[1]) if isinstance(cur, (list, tuple)) and len(cur) >= 2 else 0.0
             nx = round(max(-100.0, min(100.0, ox + (dx_px / cw) * 100.0)), 3)
             ny = round(max(-100.0, min(100.0, oy + (dy_px / ch) * 100.0)), 3)
-            config.theme.item_offsets[slot_key] = [nx, ny]
+            config.theme.item_offsets[scoped_key] = [nx, ny]
             return True
 
     return False
@@ -312,6 +323,7 @@ def align_selected_elements(
             elif el.element_id.startswith("theme:"):
                 parts = el.element_id.split(":", 2)
                 if len(parts) == 3 and isinstance(config.theme.item_offsets, dict):
+                    config.theme.item_offsets.pop(f"{parts[1]}:{parts[2]}", None)
                     config.theme.item_offsets.pop(parts[2], None)
                     changed = True
             elif el.element_id.startswith("ai:"):

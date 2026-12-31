@@ -169,6 +169,9 @@ class MainWindow(QMainWindow):
         self._build_body()
         self._build_statusbar()
         self._sync_scope_ui()
+        load_warn = getattr(self._global_cfg, "_load_warning", "")
+        if load_warn:
+            self._show_status_toast(f"⚠ {load_warn}")
 
     def _ensure_default_fonts(self, cfg: AppConfig) -> None:
         if not cfg.signature.font_family:
@@ -494,8 +497,12 @@ class MainWindow(QMainWindow):
         if not raw_paths or self._closing:
             return
         existing = {str(p.path.absolute()).lower() for p in self._photos}
+        exclude_dirs: list[Path] = []
+        out_dir_str = (self._global_cfg.export.output_dir or "").strip()
+        if out_dir_str:
+            exclude_dirs.append(Path(out_dir_str))
         self._status_photo.setText("正在扫描并读取照片信息...")
-        self._image_service.request_import(raw_paths, existing)
+        self._image_service.request_import(raw_paths, existing, exclude_dirs=exclude_dirs)
 
     def _drain_messages(self) -> None:
         """Process fast-lane previews first, then a bounded slice of background results per 16ms tick."""
@@ -839,7 +846,8 @@ class MainWindow(QMainWindow):
         if changed:
             self._persist_active_override_if_needed()
             self._watermark_panel.sync_positions_only(self._active_cfg)
-            self._refresh_scene_overlay(reset_fit=False)
+            if not self._overlay_timer.isActive():
+                self._overlay_timer.start()
 
     def _on_canvas_drag_finished(self) -> None:
         self._persist_active_override_if_needed()
@@ -913,20 +921,33 @@ class MainWindow(QMainWindow):
         self._ai_dialog.raise_()
         self._ai_dialog.activateWindow()
 
-    def _render_current_preview_data_url(self) -> str | None:
-        """Render the current canvas (photo + frame + AI watermark) into a base64 JPEG for AI visual diffing."""
+    def _render_current_preview_data_url(self, use_placeholder: bool = False) -> str | None:
+        """Render the current watermark preview into a base64 JPEG for AI visual diffing.
+
+        When use_placeholder=True (privacy default), renders onto a neutral darkroom canvas
+        so zero user photo pixels are uploaded to any third-party AI API.
+        """
         try:
             photo = self._current_photo()
-            if photo is not None:
+            if photo is not None and not use_placeholder:
                 pil_img, _ = self._renderer.render_preview(photo, self._active_cfg, max_edge=960)
                 return encode_pil_image_data_url(pil_img, max_edge=960)
 
-            # No photo loaded yet: synthesize a clean neutral darkroom canvas so visual self-refinement still works
-            dummy_img = Image.new("RGB", (960, 640), (36, 48, 62))
-            dummy_photo = PhotoItem(path=Path("sample.jpg"), width=960, height=640)
+            # Privacy-preserving neutral placeholder matching current photo aspect ratio (or 3:2 default)
+            if photo is not None and photo.width > 0 and photo.height > 0:
+                if photo.width >= photo.height:
+                    pw, ph = 960, max(320, int(round(960 * photo.height / photo.width)))
+                else:
+                    ph, pw = 960, max(320, int(round(960 * photo.width / photo.height)))
+            else:
+                pw, ph = 960, 640
+            dummy_img = Image.new("RGB", (pw, ph), (42, 54, 68))
+            dummy_photo = PhotoItem(path=Path("sample.jpg"), width=pw, height=ph)
+            if photo is not None:
+                dummy_photo.exif = photo.exif
             layout = compute_frame_margins(
-                960,
-                640,
+                pw,
+                ph,
                 self._active_cfg.frame,
                 theme_style=self._active_cfg.theme.style,
             )
@@ -978,6 +999,8 @@ class MainWindow(QMainWindow):
         self._show_status_toast(f"✓ 已保存 AI 水印预设：{preset.name}")
 
     def _on_config_changed(self) -> None:
+        if hasattr(self._global_cfg, "_corrupt_recovery"):
+            setattr(self._global_cfg, "_corrupt_recovery", False)
         self._persist_active_override_if_needed()
         self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
         self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
@@ -1073,7 +1096,7 @@ class MainWindow(QMainWindow):
         self._poll_timer.stop()
         self._image_service.shutdown()
         self._photo_list.shutdown()
-        if self._persist_settings_on_close:
+        if self._persist_settings_on_close and not getattr(self._global_cfg, "_corrupt_recovery", False):
             try:
                 saved = copy.deepcopy(self._global_cfg)
                 if saved.signature.font_family == self._initial_default_sig_font:

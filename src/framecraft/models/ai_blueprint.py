@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import re
+import xml.etree.ElementTree as ET
 from typing import Any
 
 VALID_REGIONS = ("frame_top", "frame_bottom", "frame_left", "frame_right", "photo", "canvas")
@@ -64,6 +66,89 @@ def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
     if f != f:  # NaN check
         return default
     return max(lo, min(hi, f))
+
+
+_SAFE_SVG_TAGS: set[str] = {
+    "svg",
+    "g",
+    "defs",
+    "lineargradient",
+    "radialgradient",
+    "stop",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "path",
+    "text",
+    "tspan",
+    "clippath",
+    "mask",
+    "title",
+    "desc",
+}
+_EXTERNAL_URL_RE = re.compile(r"(?:https?:|file:|javascript:|data:)", re.IGNORECASE)
+_CSS_URL_RE = re.compile(r"url\(\s*['\"]?([^)'\"\s]+)['\"]?\s*\)", re.IGNORECASE)
+
+
+def sanitize_svg_code(svg_code: str) -> str:
+    """Strictly whitelist inline SVG tags & attributes; strip scripts, event handlers, and external URLs."""
+    raw = (svg_code or "").strip()
+    if not raw or "<svg" not in raw.lower():
+        return ""
+    raw = raw[:12000]
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return ""
+
+    def _local_tag(tag: str) -> str:
+        return tag.split("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+    if _local_tag(root.tag) != "svg":
+        return ""
+
+    def _clean_elem(elem: ET.Element) -> ET.Element | None:
+        ltag = _local_tag(elem.tag)
+        if ltag not in _SAFE_SVG_TAGS:
+            return None
+        elem.tag = elem.tag.split("}", 1)[-1] if "}" in elem.tag else elem.tag
+
+        clean_attrs: dict[str, str] = {}
+        for k, v in list(elem.attrib.items()):
+            lk = k.split("}", 1)[-1].lower() if "}" in k else k.lower()
+            if lk.startswith("on") or lk in ("href", "xlink:href"):
+                continue
+            val_str = str(v)
+            if _EXTERNAL_URL_RE.search(val_str):
+                continue
+            bad_url = False
+            for m in _CSS_URL_RE.finditer(val_str):
+                if not m.group(1).startswith("#"):
+                    bad_url = True
+                    break
+            if bad_url:
+                continue
+            clean_key = k.split("}", 1)[-1] if "}" in k else k
+            clean_attrs[clean_key] = val_str
+        elem.attrib.clear()
+        elem.attrib.update(clean_attrs)
+
+        kept_children: list[ET.Element] = []
+        for child in list(elem):
+            cleaned = _clean_elem(child)
+            if cleaned is not None:
+                kept_children.append(cleaned)
+        elem[:] = kept_children
+        return elem
+
+    cleaned_root = _clean_elem(root)
+    if cleaned_root is None:
+        return ""
+    cleaned_root.attrib.setdefault("xmlns", "http://www.w3.org/2000/svg")
+    return ET.tostring(cleaned_root, encoding="unicode")
 
 
 def _clean_hex(val: Any, default: str = "#1A1A1A", allow_empty: bool = False) -> str:
@@ -147,8 +232,8 @@ def sanitize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any] | No
             }
         )
     elif el_type == "svg":
-        svg_code = str(raw.get("svg_code", "")).strip()
-        if "<svg" not in svg_code.lower():
+        svg_code = sanitize_svg_code(str(raw.get("svg_code", "")))
+        if not svg_code:
             return None
         base.update(
             {
@@ -285,11 +370,19 @@ def sanitize_blueprint(raw: dict[str, Any] | None) -> dict[str, Any]:
         deco = "none"
 
     elements_out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     raw_els = raw.get("elements")
     if isinstance(raw_els, list):
         for idx, item in enumerate(raw_els[:48]):
             clean_el = sanitize_element(item, index=idx)
             if clean_el is not None:
+                eid = clean_el["id"]
+                if eid in seen_ids:
+                    n = 2
+                    while f"{eid}_{n}" in seen_ids:
+                        n += 1
+                    clean_el["id"] = f"{eid}_{n}"
+                seen_ids.add(clean_el["id"])
                 elements_out.append(clean_el)
 
     return {

@@ -5,12 +5,17 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import tempfile
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal
 
+from framecraft.logging_setup import get_logger
 from framecraft.paths import get_settings_path
+
+logger = get_logger("framecraft.config")
+CONFIG_SCHEMA_VERSION = 2
 
 FRAME_COLOR_PRESETS: list[tuple[str, str]] = [
     ("无酸白", "#F4F2ED"),
@@ -100,10 +105,37 @@ def normalize_watermark_order(order: list[str] | tuple[str, ...] | None) -> list
 
 
 def _filter_kwargs(cls: type, data: dict[str, Any] | None) -> dict[str, Any]:
+    """Filter unknown keys and coerce/guard basic scalar types against corrupted JSON."""
     if not isinstance(data, dict):
         return {}
-    valid = {f.name for f in fields(cls)}
-    return {k: v for k, v in data.items() if k in valid}
+    defaults = cls()
+    out: dict[str, Any] = {}
+    for f in fields(cls):
+        if f.name not in data:
+            continue
+        val = data[f.name]
+        default_val = getattr(defaults, f.name)
+        if isinstance(default_val, bool):
+            out[f.name] = bool(val)
+        elif isinstance(default_val, int) and not isinstance(default_val, bool):
+            try:
+                out[f.name] = int(val)
+            except (TypeError, ValueError):
+                out[f.name] = default_val
+        elif isinstance(default_val, float):
+            try:
+                out[f.name] = float(val)
+            except (TypeError, ValueError):
+                out[f.name] = default_val
+        elif isinstance(default_val, str):
+            out[f.name] = str(val) if val is not None else default_val
+        elif isinstance(default_val, dict):
+            out[f.name] = val if isinstance(val, dict) else copy.deepcopy(default_val)
+        elif isinstance(default_val, list):
+            out[f.name] = val if isinstance(val, list) else copy.deepcopy(default_val)
+        else:
+            out[f.name] = val
+    return out
 
 
 @dataclass
@@ -230,9 +262,12 @@ class AppConfig:
     theme: ThemeWatermarkConfig = field(default_factory=ThemeWatermarkConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     watermark_order: list[str] = field(default_factory=lambda: ["signature", "brand", "exif"])
+    schema_version: int = CONFIG_SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["schema_version"] = CONFIG_SCHEMA_VERSION
+        return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "AppConfig":
@@ -245,14 +280,22 @@ class AppConfig:
             signature=SignatureWatermarkConfig(
                 **_filter_kwargs(SignatureWatermarkConfig, data.get("signature"))
             ),
-            theme=ThemeWatermarkConfig(**_filter_kwargs(ThemeWatermarkConfig, data.get("theme"))),
+            theme=ThemeWatermarkConfig(**copy.deepcopy(_filter_kwargs(ThemeWatermarkConfig, data.get("theme")))),
             export=ExportConfig(**_filter_kwargs(ExportConfig, data.get("export"))),
             watermark_order=normalize_watermark_order(data.get("watermark_order")),
+            schema_version=CONFIG_SCHEMA_VERSION,
         )
 
     def save(self, path: Path | None = None) -> None:
         target = path or get_settings_path()
         target.parent.mkdir(parents=True, exist_ok=True)
+        # Keep a rolling backup before overwriting a healthy settings file
+        if target.is_file():
+            bak = target.with_suffix(target.suffix + ".bak")
+            try:
+                shutil.copy2(target, bak)
+            except OSError:
+                pass
         content = json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
         fd, tmp_name = tempfile.mkstemp(prefix=".settings_", suffix=".tmp", dir=str(target.parent))
         try:
@@ -273,9 +316,32 @@ class AppConfig:
             return cls()
         try:
             raw = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("settings root must be a JSON object")
             return cls.from_dict(raw)
-        except Exception:
-            return cls()
+        except Exception as exc:
+            logger.warning("Corrupted settings.json at %s: %s", target, exc)
+            # Preserve the corrupted file safely before attempting backup recovery
+            corrupt_bak = target.with_suffix(target.suffix + ".corrupt.bak")
+            try:
+                shutil.copy2(target, corrupt_bak)
+            except OSError:
+                pass
+            bak = target.with_suffix(target.suffix + ".bak")
+            if bak.is_file():
+                try:
+                    raw_bak = json.loads(bak.read_text(encoding="utf-8"))
+                    if isinstance(raw_bak, dict):
+                        logger.info("Recovered settings from backup %s", bak)
+                        cfg = cls.from_dict(raw_bak)
+                        setattr(cfg, "_load_warning", "配置文件已损坏，已自动从备份恢复。")
+                        return cfg
+                except Exception as exc2:
+                    logger.warning("Failed to recover settings from backup %s: %s", bak, exc2)
+            cfg = cls()
+            setattr(cfg, "_load_warning", f"配置文件损坏，已备份至 {corrupt_bak.name} 并回退默认设置。")
+            setattr(cfg, "_corrupt_recovery", True)
+            return cfg
 
     def reset_defaults(self) -> None:
         fresh = AppConfig()

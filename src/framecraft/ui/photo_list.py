@@ -339,7 +339,7 @@ class PhotoListPanel(QWidget):
             self._btn_remove.setText(f"移除已勾选 ({checked})")
             self._btn_remove.setToolTip("移除列表中所有已打勾的照片")
         else:
-            self._btn_remove.setText("移除选中")
+            self._btn_remove.setText("移除当前项")
             self._btn_remove.setToolTip("移除当前高亮选中的照片")
         self.export_selection_changed.emit(checked, total)
 

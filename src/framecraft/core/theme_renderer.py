@@ -24,24 +24,67 @@ from framecraft.models.config import AppConfig
 from framecraft.models.photo_item import PhotoItem
 
 
+def _pick_available_font(candidates: tuple[str, ...]) -> str:
+    """Probe QFontDatabase once and pick the first installed font family (with safe fallback)."""
+    try:
+        from PySide6.QtGui import QFontDatabase
+
+        avail = {f.lower(): f for f in QFontDatabase.families()}
+        for cand in candidates:
+            hit = avail.get(cand.lower())
+            if hit:
+                return hit
+    except Exception:
+        pass
+    return candidates[0]
+
+
+_FONT_UI_CJK: str | None = None
+_FONT_SERIF_CJK: str | None = None
+_FONT_SERIF_LATIN: str | None = None
+
+
 def _ui_cjk_font_family() -> str:
-    return "PingFang SC" if sys.platform == "darwin" else "Microsoft YaHei UI"
+    global _FONT_UI_CJK
+    if _FONT_UI_CJK is None:
+        cands = (
+            ("PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei UI", "Sans Serif")
+            if sys.platform == "darwin"
+            else ("Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "SimHei", "Sans Serif")
+        )
+        _FONT_UI_CJK = _pick_available_font(cands)
+    return _FONT_UI_CJK
 
 
 def _serif_cjk_font_family() -> str:
-    return "Songti SC" if sys.platform == "darwin" else "SimSun"
+    global _FONT_SERIF_CJK
+    if _FONT_SERIF_CJK is None:
+        cands = (
+            ("Songti SC", "STSong", "Noto Serif CJK SC", "SimSun", "Serif")
+            if sys.platform == "darwin"
+            else ("SimSun", "Noto Serif CJK SC", "Songti SC", "STSong", "Serif")
+        )
+        _FONT_SERIF_CJK = _pick_available_font(cands)
+    return _FONT_SERIF_CJK
 
 
 def _serif_latin_font_family() -> str:
-    return "Georgia"
+    global _FONT_SERIF_LATIN
+    if _FONT_SERIF_LATIN is None:
+        _FONT_SERIF_LATIN = _pick_available_font(("Georgia", "Times New Roman", "Baskerville", "DejaVu Serif", "Serif"))
+    return _FONT_SERIF_LATIN
 
 
 def _theme_slot_offset(config: AppConfig, slot: str, layout: FrameLayout) -> tuple[float, float]:
-    """Return user drag offset (dx_px, dy_px) for a built-in theme sub-component."""
+    """Return user drag offset (dx_px, dy_px) scoped to the active theme style."""
     offsets = getattr(config.theme, "item_offsets", None)
     if not isinstance(offsets, dict):
         return 0.0, 0.0
-    pair = offsets.get(slot)
+    style = getattr(config.theme, "style", "none") or "none"
+    pair = offsets.get(f"{style}:{slot}")
+    if pair is None:
+        # Backwards-compatible fallback for legacy un-namespaced slot keys
+        pair = offsets.get(slot)
     if isinstance(pair, (list, tuple)) and len(pair) >= 2:
         return (
             float(pair[0]) / 100.0 * float(layout.canvas_w),

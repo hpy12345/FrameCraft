@@ -66,7 +66,7 @@ class AiApiSettingsDialog(QDialog):
 
         intro = QLabel(
             "接入任意支持图像视觉理解（Vision）的 OpenAI 兼容接口即可上传参考图复刻水印。\n"
-            "API Key 仅保存在本机 data/ai_config.json，不会写入或泄露到预设文件中。"
+            "API Key 在 Windows 上经系统 DPAPI 加密保存于本机配置（macOS 仅当前用户可读存于 Application Support），绝不写入样式预设。"
         )
         intro.setObjectName("infoPill")
         intro.setWordWrap(True)
@@ -379,22 +379,28 @@ class AiWatermarkDialog(QDialog):
         self._ref_zone.image_selected.connect(self._on_ref_image_changed)
         root.addWidget(self._ref_zone)
 
-        # Closed-loop visual self-refinement control bar (especially effective for DeepSeek Vision)
+        # Closed-loop visual self-refinement & privacy control bar
         refine_row = QHBoxLayout()
         refine_row.setSpacing(8)
         self._chk_auto_refine = QCheckBox("🔍 自动视觉对比精修（推荐）")
         self._chk_auto_refine.setChecked(True)
         self._chk_auto_refine.setToolTip(
-            "初稿渲染到画布后，自动把【参考图 + 当前实际渲染图】同时发给 AI 进行第 2 轮查漏补缺精修，大幅提升复杂水印还原度。"
+            "初稿渲染后，自动将【参考图 + 水印渲染图】发给 AI 进行第 2 轮查漏补缺精修，大幅提升复杂水印还原度。"
         )
         self._btn_manual_refine = QPushButton("对照参考图再精修")
         self._btn_manual_refine.setObjectName("compactButton")
         self._btn_manual_refine.setEnabled(False)
-        self._btn_manual_refine.setToolTip("立即把参考图与当前画布渲染效果图对比发给 AI，继续逼近原图细节")
+        self._btn_manual_refine.setToolTip("立即把参考图与当前渲染效果图对比发给 AI，继续逼近原图细节")
         self._btn_manual_refine.clicked.connect(self._trigger_manual_visual_refine)
         refine_row.addWidget(self._chk_auto_refine, 1)
         refine_row.addWidget(self._btn_manual_refine)
         root.addLayout(refine_row)
+
+        self._chk_send_user_photo = QCheckBox("精修时附带我的当前照片缩略底图（不勾选则仅用灰色占位图，保护原图隐私）")
+        self._chk_send_user_photo.setChecked(bool(self._api_cfg.allow_photo_preview_upload))
+        self._chk_send_user_photo.setStyleSheet("color:#9A9AA8; font-size:11px;")
+        self._chk_send_user_photo.toggled.connect(self._on_photo_privacy_toggled)
+        root.addWidget(self._chk_send_user_photo)
 
         # Multi-turn conversation log
         self._chat_view = QTextBrowser()
@@ -541,11 +547,25 @@ class AiWatermarkDialog(QDialog):
         self._ref_sent_once = False
         self._btn_manual_refine.setEnabled(False)
 
+    def _on_photo_privacy_toggled(self, checked: bool) -> None:
+        self._api_cfg.allow_photo_preview_upload = bool(checked)
+        try:
+            if self._api_cfg.is_configured():
+                self._api_cfg.save()
+        except OSError:
+            pass
+
     def _safe_preview_data_url(self) -> str | None:
         if self._preview_data_url_provider is None:
             return None
+        use_placeholder = not self._chk_send_user_photo.isChecked()
         try:
-            return self._preview_data_url_provider()
+            return self._preview_data_url_provider(use_placeholder)  # type: ignore[call-arg]
+        except TypeError:
+            try:
+                return self._preview_data_url_provider()
+            except Exception:
+                return None
         except Exception:
             return None
 
@@ -726,10 +746,14 @@ class AiWatermarkDialog(QDialog):
             ):
                 rendered_url = self._safe_preview_data_url()
                 if rendered_url:
+                    # Push Pass-1 draft onto undo stack so "撤回上一轮" steps back to Pass-1 draft first!
+                    self._undo_stack.append(self._visual_backup_provider())
+                    self._btn_undo.setEnabled(True)
+                    mode_note = "（使用占位底图，未上传您的原图）" if not self._chk_send_user_photo.isChecked() else ""
                     self._append_bubble(
                         "assistant",
                         f"初稿「{self._last_bp_name}」（{el_count} 个元素）已渲染到画布。\n"
-                        "🔍 正在自动将【参考图 + 当前渲染图】发给 AI 进行第 2 轮视觉对比精修...",
+                        f"🔍 正在自动将【参考图 + 水印渲染图】发给 AI 进行第 2 轮视觉对比精修{mode_note}...",
                     )
                     self._set_busy(True, "视觉精修中...")
                     draft_snapshot = self._snapshot_provider()

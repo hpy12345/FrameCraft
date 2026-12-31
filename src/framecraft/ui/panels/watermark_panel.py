@@ -214,8 +214,11 @@ class WatermarkPanel(QWidget):
             self.component_focus_requested.emit(native_id)
         elif page_idx == _PAGE_THEME and self._cfg.theme.style == "ai_custom":
             idx = self._cb_ai_el.currentIndex()
-            if idx >= 0:
-                self.component_focus_requested.emit(f"ai:{idx}")
+            bp = self._ensure_ai_blueprint()
+            els = bp.get("elements", [])
+            if 0 <= idx < len(els):
+                el_id = str(els[idx].get("id") or f"el_{idx}")
+                self.component_focus_requested.emit(f"ai:{el_id}")
 
     def _set_active_page(self, page_idx: int) -> None:
         self._active_page = page_idx
@@ -276,18 +279,26 @@ class WatermarkPanel(QWidget):
         elif eid.startswith("theme:"):
             self._set_active_page(_PAGE_THEME)
         elif eid.startswith("ai:"):
-            try:
-                ai_idx = int(eid.split(":", 1)[1])
-            except ValueError:
-                ai_idx = -1
+            key = eid.split(":", 1)[1]
             self._set_active_page(_PAGE_THEME)
+            bp = self._ensure_ai_blueprint()
+            elements = bp.get("elements", [])
+            ai_idx = -1
+            for i, el in enumerate(elements):
+                if isinstance(el, dict) and str(el.get("id", "")) == key:
+                    ai_idx = i
+                    break
+            if ai_idx == -1:
+                try:
+                    cand_i = int(key)
+                    if 0 <= cand_i < len(elements):
+                        ai_idx = cand_i
+                except ValueError:
+                    pass
             if 0 <= ai_idx < self._cb_ai_el.count():
                 self._syncing = True
                 self._cb_ai_el.setCurrentIndex(ai_idx)
-                bp = self._ensure_ai_blueprint()
-                elements = bp.get("elements", [])
-                if 0 <= ai_idx < len(elements):
-                    self._load_ai_element_into_fields(elements[ai_idx])
+                self._load_ai_element_into_fields(elements[ai_idx])
                 self._syncing = False
 
     def sync_positions_only(self, cfg: AppConfig) -> None:
@@ -966,6 +977,10 @@ class WatermarkPanel(QWidget):
             "newspaper": ("THE DAILY CHRONICLE", "GOLDEN HOUR OVER THE ALPINE PEAK", "VOL. XXVI  ·  NO. 363", "#1D1B18"),
             "magazine": ("KINFOLK", "The Quiet Light of Alpine Winters", "ISSUE 09   /   WINTER 2026", "#141414"),
         }
+        if style != prev_style:
+            # Drop legacy un-namespaced slot offsets so switching themes never inherits another theme's drag offset
+            if isinstance(th.item_offsets, dict):
+                th.item_offsets = {k: v for k, v in th.item_offsets.items() if ":" in str(k)}
         if style != prev_style and style in defaults:
             d_title, d_sub, d_num, d_col = defaults[style]
             self._syncing = True
@@ -1117,7 +1132,8 @@ class WatermarkPanel(QWidget):
             self._syncing = True
             self._load_ai_element_into_fields(elements[idx])
             self._syncing = False
-            self.component_focus_requested.emit(f"ai:{idx}")
+            el_id = str(elements[idx].get("id") or f"el_{idx}")
+            self.component_focus_requested.emit(f"ai:{el_id}")
 
     def _on_ai_element_edited(self, *_args) -> None:
         if self._syncing:
@@ -1177,6 +1193,7 @@ class WatermarkPanel(QWidget):
             elements.pop(idx)
             self._sync_ai_blueprint_inspector()
             self.config_changed.emit()
+            self.component_focus_requested.emit("")
 
     def _populate_logo_combo(self) -> None:
         current = self._cb_brand_logo.currentData()

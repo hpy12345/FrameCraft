@@ -51,7 +51,7 @@ def resolve_blueprint_text(template: str, photo: PhotoItem, config: AppConfig) -
     specs = "   ".join(p for p in (ex.focal_length, ex.aperture, ex.shutter, ex.iso) if p)
     model = (ex.model or ex.brand_display or "").strip()
     full_exif = "  ·  ".join(p for p in (model, specs) if p)
-    date_val = ex.date_taken or datetime.datetime.now().strftime("%Y.%m.%d")
+    date_val = (ex.date_taken or "").strip()
 
     mapping = {
         "model": model,
@@ -896,10 +896,11 @@ def compute_blueprint_element_rects(
         if r is None or not r.isValid():
             continue
         et = str(el.get("type", "text"))
+        el_stable_id = str(el.get("id") or f"el_{idx}")
         label = str(el.get("name") or el.get("text") or et).strip()
         out.append(
             CanvasElement(
-                element_id=f"ai:{idx}",
+                element_id=f"ai:{el_stable_id}",
                 label=label[:24],
                 kind=et,
                 rect=r,

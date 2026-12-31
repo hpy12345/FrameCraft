@@ -269,7 +269,7 @@ def _post_chat_completion(
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {api_cfg.api_key.strip()}",
-                "User-Agent": "FrameCraft-AI-Studio/3.2",
+                "User-Agent": "FrameCraft-AI-Studio/4.0",
             },
         )
         ctx = ssl.create_default_context()
