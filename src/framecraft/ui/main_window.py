@@ -7,6 +7,7 @@ import queue
 from collections import OrderedDict
 from pathlib import Path
 
+from PIL import Image
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QIcon, QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
@@ -35,22 +36,34 @@ from PySide6.QtWidgets import (
 )
 
 from framecraft import __app_name__, __app_name_en__, __version__
+from framecraft.core.ai_client import encode_pil_image_data_url
+from framecraft.core.canvas_elements import align_selected_elements, apply_canvas_delta_to_config
 from framecraft.core.font_manager import FontManager
 from framecraft.core.frame_math import compute_frame_margins
 from framecraft.core.image_service import ImageService
 from framecraft.core.renderer import (
     PhotoRenderer,
     build_blur_background_qpixmap,
+    compose_preview_with_stamps,
     is_frame_dark,
 )
+from framecraft.models.ai_blueprint import apply_ai_response_to_config, snapshot_config_for_ai
 from framecraft.models.config import (
     AppConfig,
+    BrandWatermarkConfig,
+    ExifWatermarkConfig,
+    FrameConfig,
+    SignatureWatermarkConfig,
+    ThemeWatermarkConfig,
+    _filter_kwargs,
     extract_visual_dict,
+    normalize_watermark_order,
     resolve_photo_config,
 )
 from framecraft.models.photo_item import PhotoItem
 from framecraft.models.presets import DEFAULT_GALLERY_PRESET_NAME, PresetManager, StylePreset
 from framecraft.paths import get_app_icon_path
+from framecraft.ui.ai_studio_dialog import AiWatermarkDialog
 from framecraft.ui.panels.export_panel import BatchExportDialog, ExportPanel
 from framecraft.ui.panels.frame_panel import FramePanel
 from framecraft.ui.panels.preset_bar import StylePresetBar
@@ -78,7 +91,7 @@ def _wrap_tab_scroll(widget: QWidget) -> QScrollArea:
     container = QWidget()
     container.setObjectName("inspectorTabScrollContent")
     lay = QVBoxLayout(container)
-    lay.setContentsMargins(8, 20, 8, 14)
+    lay.setContentsMargins(6, 10, 6, 12)
     lay.setSpacing(8)
     lay.addWidget(widget)
     lay.addStretch(1)
@@ -108,6 +121,8 @@ class MainWindow(QMainWindow):
         self._persist_settings_on_close: bool = persist_settings
         self._closing: bool = False
         self._scope_syncing: bool = False
+        self._ai_dialog: AiWatermarkDialog | None = None
+        self._last_preview_layout = None
 
         # Generous 24-photo main-thread QPixmap LRU cache + single-entry blur bg cache
         self._pixmap_cache: OrderedDict[str, QPixmap] = OrderedDict()
@@ -184,6 +199,14 @@ class MainWindow(QMainWindow):
         btn_zout.setFixedWidth(34)
         btn_zout.clicked.connect(lambda: self._canvas.zoom_step(1.0 / 1.2))
 
+        btn_ai = QPushButton("✨ AI 复刻水印")
+        btn_ai.setToolTip("上传参考图或文字描述，接入 AI API 快速生成并多轮微调可编辑水印")
+        btn_ai.setStyleSheet(
+            "QPushButton { border:1px solid #8A6B3A; background-color:#262118; color:#F2D49E; font-weight:600; }"
+            "QPushButton:hover { background-color:#332A1C; border-color:#D4A359; }"
+        )
+        btn_ai.clicked.connect(self._open_ai_studio)
+
         btn_reset = QPushButton("恢复默认设置")
         btn_reset.setObjectName("subtleButton")
         btn_reset.clicked.connect(self._reset_defaults)
@@ -204,6 +227,7 @@ class MainWindow(QMainWindow):
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tb.addWidget(spacer)
 
+        tb.addWidget(btn_ai)
         tb.addWidget(btn_reset)
         tb.addWidget(self._btn_toolbar_export)
 
@@ -215,10 +239,10 @@ class MainWindow(QMainWindow):
             "QRadioButton { border:none; background:transparent; }"
         )
         lay = QHBoxLayout(card)
-        lay.setContentsMargins(12, 9, 12, 9)
-        lay.setSpacing(12)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(10)
 
-        lbl = QLabel("编辑范围")
+        lbl = QLabel("范围")
         lbl.setObjectName("mutedLabel")
 
         self._rb_scope_global = QRadioButton("全局同步")
@@ -257,16 +281,19 @@ class MainWindow(QMainWindow):
         self._canvas = PreviewCanvas()
         self._canvas.files_dropped.connect(self._add_paths)
         self._canvas.zoom_changed.connect(self._on_zoom_changed)
+        self._canvas.selection_changed.connect(self._on_canvas_selection_changed)
+        self._canvas.elements_dragged.connect(self._on_canvas_elements_dragged)
+        self._canvas.drag_finished.connect(self._on_canvas_drag_finished)
 
-        # Right pro darkroom inspector (fixed scope + preset header, 3 clean tabs below)
+        # Right pro darkroom inspector (compact header + contextual inspector tabs)
         right_panel = QWidget()
-        right_panel.setMinimumWidth(404)
-        right_panel.setMaximumWidth(476)
+        right_panel.setMinimumWidth(388)
+        right_panel.setMaximumWidth(464)
         right_panel.setStyleSheet("QWidget#inspectorRoot { background-color:#16161B; }")
         right_panel.setObjectName("inspectorRoot")
         right_lay = QVBoxLayout(right_panel)
-        right_lay.setContentsMargins(12, 10, 12, 12)
-        right_lay.setSpacing(11)
+        right_lay.setContentsMargins(10, 8, 10, 10)
+        right_lay.setSpacing(7)
 
         right_lay.addWidget(self._build_scope_bar())
 
@@ -280,6 +307,9 @@ class MainWindow(QMainWindow):
 
         self._watermark_panel = WatermarkPanel(self._active_cfg, self._fm)
         self._watermark_panel.config_changed.connect(self._on_config_changed)
+        self._watermark_panel.open_ai_studio_requested.connect(self._open_ai_studio)
+        self._watermark_panel.component_focus_requested.connect(self._on_panel_focus_requested)
+        self._watermark_panel.align_requested.connect(self._on_align_requested)
 
         self._export_panel = ExportPanel(self._global_cfg.export)
         self._export_panel.config_changed.connect(self._on_export_config_changed)
@@ -323,13 +353,30 @@ class MainWindow(QMainWindow):
         sb.addPermanentWidget(self._status_zoom)
 
     def _show_status_toast(self, text: str) -> None:
-        self.statusBar().showMessage(text, 3000)
+        clean = (text or "").replace("\n", " ").strip()
+        if len(clean) > 48:
+            clean = clean[:47] + "…"
+        self.statusBar().showMessage(clean, 3000)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
+        if key == Qt.Key.Key_Escape and self._canvas.selected_ids():
+            self._canvas.clear_selection(emit_signal=True)
+            event.accept()
+            return
         if key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right):
             fw = QApplication.focusWidget()
             if not isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox, QTextEdit, QAbstractSlider)):
+                sel_ids = self._canvas.selected_ids()
+                if sel_ids and self._last_preview_layout is not None:
+                    step_frac = 0.01 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 0.0025
+                    cw = float(max(1, self._last_preview_layout.canvas_w))
+                    ch = float(max(1, self._last_preview_layout.canvas_h))
+                    dx = (-cw * step_frac) if key == Qt.Key.Key_Left else ((cw * step_frac) if key == Qt.Key.Key_Right else 0.0)
+                    dy = (-ch * step_frac) if key == Qt.Key.Key_Up else ((ch * step_frac) if key == Qt.Key.Key_Down else 0.0)
+                    self._on_canvas_elements_dragged(sel_ids, dx, dy)
+                    event.accept()
+                    return
                 delta = -1 if key in (Qt.Key.Key_Up, Qt.Key.Key_Left) else 1
                 self._step_photo(delta)
                 event.accept()
@@ -668,6 +715,8 @@ class MainWindow(QMainWindow):
                 theme_style=self._active_cfg.theme.style,
             )
             stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._active_cfg)
+            elements = self._renderer.compute_interactive_elements(photo, layout, self._active_cfg)
+            self._last_preview_layout = layout
             bg_pm = self._get_preview_blur_bg(key, thumb_pm, layout)
             self._canvas.set_base_photo_pixmap(thumb_pm)
             self._canvas.set_loading_hint("高清加载中...")
@@ -679,6 +728,7 @@ class MainWindow(QMainWindow):
                 bg_pixmap=bg_pm,
                 inner_style=self._active_cfg.frame.inner_style,
                 is_dark_frame=is_frame_dark(self._active_cfg.frame),
+                elements=elements,
             )
         else:
             self._canvas.set_loading_hint(f"加载中：{photo.display_name}")
@@ -751,6 +801,8 @@ class MainWindow(QMainWindow):
                 theme_style=self._active_cfg.theme.style,
             )
             stamps = self._renderer.render_preview_qpixmaps(photo, layout, self._active_cfg)
+            elements = self._renderer.compute_interactive_elements(photo, layout, self._active_cfg)
+            self._last_preview_layout = layout
             bg_pm = self._get_preview_blur_bg(key, src_for_blur, layout)
             self._canvas.update_scene_layers(
                 layout,
@@ -760,10 +812,76 @@ class MainWindow(QMainWindow):
                 bg_pixmap=bg_pm,
                 inner_style=self._active_cfg.frame.inner_style,
                 is_dark_frame=is_frame_dark(self._active_cfg.frame),
+                elements=elements,
             )
             self._update_status_for_photo(photo)
         except Exception as exc:
             self._status_photo.setText(f"预览更新失败：{exc}")
+
+    # ---------------- Direct Canvas Selection, Drag & Smart Alignment ----------------
+    def _on_canvas_selection_changed(self, selected_ids: list[str]) -> None:
+        labels = {el.element_id: el.label for el in self._canvas.interactive_elements()}
+        self._watermark_panel.set_canvas_selection(selected_ids, labels)
+        if selected_ids:
+            self._inspector_tabs.setCurrentIndex(1)
+
+    def _on_canvas_elements_dragged(self, selected_ids: list[str], dx_px: float, dy_px: float) -> None:
+        if self._last_preview_layout is None or not selected_ids:
+            return
+        el_map = {el.element_id: el for el in self._canvas.interactive_elements()}
+        changed = False
+        for eid in selected_ids:
+            el = el_map.get(eid)
+            if el is not None and apply_canvas_delta_to_config(
+                self._active_cfg, self._last_preview_layout, el, dx_px, dy_px
+            ):
+                changed = True
+        if changed:
+            self._persist_active_override_if_needed()
+            self._watermark_panel.sync_positions_only(self._active_cfg)
+            self._refresh_scene_overlay(reset_fit=False)
+
+    def _on_canvas_drag_finished(self) -> None:
+        self._persist_active_override_if_needed()
+        self._watermark_panel.sync_positions_only(self._active_cfg)
+
+    def _on_panel_focus_requested(self, element_id: str) -> None:
+        if not element_id:
+            self._canvas.clear_selection(emit_signal=True)
+            return
+        els = self._canvas.interactive_elements()
+        labels = {el.element_id: el.label for el in els}
+        if element_id in labels:
+            self._canvas.set_selected_ids([element_id], emit_signal=False)
+            self._watermark_panel.set_canvas_selection([element_id], labels)
+
+    def _on_align_requested(self, action: str) -> None:
+        if self._last_preview_layout is None:
+            return
+        sel_ids = self._canvas.selected_ids()
+        if not sel_ids:
+            return
+        changed = align_selected_elements(
+            action,
+            sel_ids,
+            self._canvas.interactive_elements(),
+            self._active_cfg,
+            self._last_preview_layout,
+        )
+        if changed:
+            self._persist_active_override_if_needed()
+            self._watermark_panel.sync_positions_only(self._active_cfg)
+            self._refresh_scene_overlay(reset_fit=False)
+            names = {
+                "left": "左对齐",
+                "h_center": "水平居中对齐",
+                "right": "右对齐",
+                "top": "顶对齐",
+                "v_center": "垂直居中对齐",
+                "bottom": "底对齐",
+                "reset_pos": "已恢复默认位置",
+            }
+            self._show_status_toast(f"✓ {names.get(action, '已对齐')}")
 
     def _apply_preset(self, preset: StylePreset) -> None:
         preset.apply_to(self._active_cfg)
@@ -775,6 +893,85 @@ class MainWindow(QMainWindow):
         self._watermark_panel.select_theme_tab(self._active_cfg.theme.style != "none")
         self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         self._refresh_scene_overlay(reset_fit=False)
+
+    def _open_ai_studio(self) -> None:
+        if self._ai_dialog is None:
+            self._ai_dialog = AiWatermarkDialog(
+                snapshot_provider=lambda: snapshot_config_for_ai(self._active_cfg),
+                visual_backup_provider=lambda: extract_visual_dict(self._active_cfg),
+                preview_data_url_provider=self._render_current_preview_data_url,
+                parent=self,
+            )
+            self._ai_dialog.blueprint_generated.connect(self._on_ai_blueprint_generated)
+            self._ai_dialog.rollback_requested.connect(self._on_ai_rollback)
+            self._ai_dialog.save_preset_requested.connect(self._on_ai_save_preset)
+        self._ai_dialog.show()
+        self._ai_dialog.raise_()
+        self._ai_dialog.activateWindow()
+
+    def _render_current_preview_data_url(self) -> str | None:
+        """Render the current canvas (photo + frame + AI watermark) into a base64 JPEG for AI visual diffing."""
+        try:
+            photo = self._current_photo()
+            if photo is not None:
+                pil_img, _ = self._renderer.render_preview(photo, self._active_cfg, max_edge=960)
+                return encode_pil_image_data_url(pil_img, max_edge=960)
+
+            # No photo loaded yet: synthesize a clean neutral darkroom canvas so visual self-refinement still works
+            dummy_img = Image.new("RGB", (960, 640), (36, 48, 62))
+            dummy_photo = PhotoItem(path=Path("sample.jpg"), width=960, height=640)
+            layout = compute_frame_margins(
+                960,
+                640,
+                self._active_cfg.frame,
+                theme_style=self._active_cfg.theme.style,
+            )
+            stamps = self._renderer.render_watermark_stamps(dummy_photo, layout, self._active_cfg)
+            composed = compose_preview_with_stamps(
+                dummy_img,
+                layout,
+                self._active_cfg.frame.color,
+                stamps,
+                frame_cfg=self._active_cfg.frame,
+            )
+            return encode_pil_image_data_url(composed, max_edge=960)
+        except Exception:
+            return None
+
+    def _on_ai_blueprint_generated(self, payload: dict) -> None:
+        _bp, summary = apply_ai_response_to_config(payload, self._active_cfg)
+        self._ensure_default_fonts(self._active_cfg)
+        self._persist_active_override_if_needed()
+        self._frame_panel.sync_from_config(self._active_cfg.frame)
+        self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
+        self._watermark_panel.sync_from_config(self._active_cfg)
+        self._inspector_tabs.setCurrentIndex(1)
+        self._watermark_panel.select_theme_tab(True)
+        self._refresh_scene_overlay(reset_fit=False)
+        self._show_status_toast(f"✨ {summary}")
+
+    def _on_ai_rollback(self, prev_visual: dict) -> None:
+        self._active_cfg.frame = FrameConfig(**_filter_kwargs(FrameConfig, prev_visual.get("frame")))
+        self._active_cfg.brand = BrandWatermarkConfig(**_filter_kwargs(BrandWatermarkConfig, prev_visual.get("brand")))
+        self._active_cfg.exif = ExifWatermarkConfig(**_filter_kwargs(ExifWatermarkConfig, prev_visual.get("exif")))
+        self._active_cfg.signature = SignatureWatermarkConfig(
+            **_filter_kwargs(SignatureWatermarkConfig, prev_visual.get("signature"))
+        )
+        self._active_cfg.theme = ThemeWatermarkConfig(**_filter_kwargs(ThemeWatermarkConfig, prev_visual.get("theme")))
+        self._active_cfg.watermark_order = normalize_watermark_order(prev_visual.get("watermark_order"))
+        self._ensure_default_fonts(self._active_cfg)
+        self._persist_active_override_if_needed()
+        self._frame_panel.sync_from_config(self._active_cfg.frame)
+        self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
+        self._watermark_panel.sync_from_config(self._active_cfg)
+        self._refresh_scene_overlay(reset_fit=False)
+        self._show_status_toast("已撤回至上一轮水印配置")
+
+    def _on_ai_save_preset(self, name: str) -> None:
+        self._persist_active_override_if_needed()
+        preset = self._preset_mgr.save_preset(name, self._active_cfg)
+        self._preset_bar.refresh(select_name=preset.name)
+        self._show_status_toast(f"✓ 已保存 AI 水印预设：{preset.name}")
 
     def _on_config_changed(self) -> None:
         self._persist_active_override_if_needed()
@@ -865,6 +1062,8 @@ class MainWindow(QMainWindow):
             return
 
         self._closing = True
+        if self._ai_dialog is not None:
+            self._ai_dialog.close()
         self._overlay_timer.stop()
         self._switch_timer.stop()
         self._poll_timer.stop()

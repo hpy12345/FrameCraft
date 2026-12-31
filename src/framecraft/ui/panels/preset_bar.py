@@ -1,13 +1,14 @@
-"""Style preset bar allowing 1-click saving of BOTH built-in and custom presets, plus save-as and delete/restore."""
+"""Compact style preset bar allowing 1-click saving of built-in and custom presets."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QMessageBox,
     QPushButton,
     QWidget,
@@ -17,19 +18,28 @@ from framecraft.models.config import AppConfig
 from framecraft.models.presets import PresetManager, StylePreset
 
 
-class StylePresetBar(QGroupBox):
+class StylePresetBar(QFrame):
     preset_applied = Signal(object)  # Emits StylePreset
     status_message = Signal(str)
 
     def __init__(self, preset_manager: PresetManager, config: AppConfig, parent: QWidget | None = None) -> None:
-        super().__init__("样式预设", parent)
+        super().__init__(parent)
         self._pm = preset_manager
         self._cfg = config
         self._syncing = False
+        self.setObjectName("presetCard")
+        self.setStyleSheet(
+            "QFrame#presetCard { background-color:#1D1D23; border:1px solid #2A2A34; border-radius:9px; }"
+            "QLabel { border:none; background:transparent; }"
+        )
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(5)
+        lay.setContentsMargins(10, 7, 10, 7)
+        lay.setSpacing(6)
+
+        lbl = QLabel("预设")
+        lbl.setObjectName("mutedLabel")
+        lay.addWidget(lbl)
 
         self._combo = QComboBox()
         self._combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)

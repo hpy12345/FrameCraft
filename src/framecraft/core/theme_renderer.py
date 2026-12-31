@@ -1649,6 +1649,10 @@ def render_theme_qimage_stamps(
         return _render_newspaper_strips(photo, layout, config, mont)
     if style == "magazine":
         return _render_magazine_strips(photo, layout, config, mont)
+    if style == "ai_custom":
+        from framecraft.core.blueprint_renderer import render_ai_blueprint_qimage_stamps
+
+        return render_ai_blueprint_qimage_stamps(photo, layout, config, font_manager, png_loader)
     return []
 
 

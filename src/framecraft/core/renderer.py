@@ -15,6 +15,8 @@ from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
+from framecraft.core.blueprint_renderer import compute_blueprint_element_rects
+from framecraft.core.canvas_elements import CanvasElement
 from framecraft.core.color_mgmt import (
     convert_preview_to_srgb,
     convert_rgba_overlay_to_icc,
@@ -78,6 +80,8 @@ class _LayerItem:
     width: float
     height: float
     payload: dict[str, Any]
+    layer_key: str = ""  # "brand" | "exif" | "signature"
+    anchor: str = ""
 
 
 def find_brand_logo(brand_key: str, logo_choice: str = "auto") -> Path | None:
@@ -846,6 +850,8 @@ class PhotoRenderer:
 
                 item = self._measure_brand_item(b_key, b_disp, config, short_side)
                 if item is not None:
+                    item.layer_key = "brand"
+                    item.anchor = config.brand.anchor
                     groups.setdefault(config.brand.anchor, []).append(item)
 
             elif layer_key == "exif" and config.exif.enabled:
@@ -871,12 +877,16 @@ class PhotoRenderer:
                             "ox_pct": config.exif.offset_x_pct,
                             "oy_pct": config.exif.offset_y_pct,
                         },
+                        layer_key="exif",
+                        anchor=config.exif.anchor,
                     )
                     groups.setdefault(config.exif.anchor, []).append(item)
 
             elif layer_key == "signature" and config.signature.enabled:
                 sig_item = self._measure_signature_item(config, short_side)
                 if sig_item is not None:
+                    sig_item.layer_key = "signature"
+                    sig_item.anchor = config.signature.anchor
                     groups.setdefault(config.signature.anchor, []).append(sig_item)
 
         if not groups:
@@ -1063,6 +1073,53 @@ class PhotoRenderer:
                 )
             )
         return out
+
+    def compute_interactive_elements(
+        self,
+        photo: PhotoItem,
+        layout: FrameLayout,
+        config: AppConfig,
+    ) -> list[CanvasElement]:
+        """Return all selectable/draggable watermark & AI elements in canvas px coordinates (draw order)."""
+        elements: list[CanvasElement] = []
+        elements.extend(
+            compute_blueprint_element_rects(
+                photo, layout, config, self.font_manager, _get_cached_png_qimage
+            )
+        )
+        base_z = len(elements)
+        cw = float(max(1, layout.canvas_w))
+        ch = float(max(1, layout.canvas_h))
+        pl, pt, pw, ph = float(layout.left), float(layout.top), float(layout.photo_w), float(layout.photo_h)
+        pb = float(layout.bottom)
+        label_map = {"brand": "相机品牌", "exif": "相机参数", "signature": "个人签名"}
+
+        for idx, (item, x, y) in enumerate(self._compute_positioned_items(photo, layout, config)):
+            if not item.layer_key:
+                continue
+            anc = item.anchor or ""
+            if anc.startswith("frame_top") and pt > 2.0:
+                reg, reg_rect = "frame_top", QRectF(pl, 0.0, pw, pt)
+            elif anc.startswith("frame_bottom") and pb > 2.0:
+                reg, reg_rect = "frame_bottom", QRectF(pl, pt + ph, pw, pb)
+            elif anc.startswith("photo_"):
+                reg, reg_rect = "photo", QRectF(pl, pt, pw, ph)
+            else:
+                reg, reg_rect = "canvas", QRectF(0.0, 0.0, cw, ch)
+
+            elements.append(
+                CanvasElement(
+                    element_id=f"native:{item.layer_key}",
+                    label=label_map.get(item.layer_key, item.layer_key),
+                    kind=item.layer_key,
+                    rect=QRectF(float(x), float(y), max(8.0, float(item.width)), max(8.0, float(item.height))),
+                    region=reg,
+                    region_rect=reg_rect,
+                    movable=True,
+                    z_index=base_z + idx,
+                )
+            )
+        return elements
 
     def render_watermark_stamps(
         self,

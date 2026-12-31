@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -52,7 +53,7 @@ class StylePreset:
         config.signature = SignatureWatermarkConfig(
             **_filter_kwargs(SignatureWatermarkConfig, self.signature)
         )
-        config.theme = ThemeWatermarkConfig(**_filter_kwargs(ThemeWatermarkConfig, self.theme))
+        config.theme = ThemeWatermarkConfig(**copy.deepcopy(_filter_kwargs(ThemeWatermarkConfig, self.theme)))
         config.watermark_order = normalize_watermark_order(self.watermark_order)
 
     @classmethod

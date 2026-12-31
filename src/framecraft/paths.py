@@ -139,3 +139,8 @@ def get_user_logos_dir() -> Path:
 
 def get_presets_path() -> Path:
     return get_user_data_dir() / "presets.json"
+
+
+def get_ai_config_path() -> Path:
+    """Separate local file for AI API credentials so sharing presets/settings never leaks keys."""
+    return get_user_data_dir() / "ai_config.json"

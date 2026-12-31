@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import tempfile
@@ -78,6 +79,7 @@ THEME_STYLE_OPTIONS: list[tuple[str, str]] = [
     ("旅行票根 · 登机卡片", "boarding_pass"),
     ("复古报纸 · 头版画报", "newspaper"),
     ("时尚杂志 · 封面画报", "magazine"),
+    ("✨ AI 复刻自定义", "ai_custom"),
 ]
 
 FILM_STOCK_PRESETS: list[str] = [
@@ -193,6 +195,7 @@ class ThemeWatermarkConfig:
         "boarding_pass",
         "newspaper",
         "magazine",
+        "ai_custom",
     ] = "none"
     title: str = ""
     subtitle: str = ""
@@ -202,6 +205,7 @@ class ThemeWatermarkConfig:
     show_signature: bool = True
     quartz_on_photo: bool = True
     opacity: float = 1.0
+    ai_blueprint: dict[str, Any] | None = None
 
 
 @dataclass
@@ -305,7 +309,7 @@ def resolve_photo_config(photo, global_cfg: AppConfig) -> AppConfig:
         brand=BrandWatermarkConfig(**_filter_kwargs(BrandWatermarkConfig, ov.get("brand"))),
         exif=ExifWatermarkConfig(**_filter_kwargs(ExifWatermarkConfig, ov.get("exif"))),
         signature=SignatureWatermarkConfig(**_filter_kwargs(SignatureWatermarkConfig, ov.get("signature"))),
-        theme=ThemeWatermarkConfig(**_filter_kwargs(ThemeWatermarkConfig, ov.get("theme"))),
+        theme=ThemeWatermarkConfig(**copy.deepcopy(_filter_kwargs(ThemeWatermarkConfig, ov.get("theme")))),
         export=ExportConfig(**asdict(global_cfg.export)),
         watermark_order=normalize_watermark_order(ov.get("watermark_order")),
     )
