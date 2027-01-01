@@ -91,6 +91,7 @@ _SAFE_SVG_TAGS: set[str] = {
 }
 _EXTERNAL_URL_RE = re.compile(r"(?:https?:|file:|javascript:|data:)", re.IGNORECASE)
 _CSS_URL_RE = re.compile(r"url\(\s*['\"]?([^)'\"\s]+)['\"]?\s*\)", re.IGNORECASE)
+_BARE_AMP_RE = re.compile(r"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)")
 
 
 def sanitize_svg_code(svg_code: str) -> str:
@@ -98,7 +99,7 @@ def sanitize_svg_code(svg_code: str) -> str:
     raw = (svg_code or "").strip()
     if not raw or "<svg" not in raw.lower():
         return ""
-    raw = raw[:12000]
+    raw = _BARE_AMP_RE.sub("&amp;", raw[:12000])
     try:
         root = ET.fromstring(raw)
     except ET.ParseError:
@@ -222,13 +223,16 @@ def sanitize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any] | No
                 "w_pct": _clamp_float(raw.get("w_pct", 10.0), 0.2, 110.0, 10.0),
                 "h_pct": _clamp_float(raw.get("h_pct", 50.0), 0.2, 110.0, 50.0),
                 "fill": _clean_hex(raw.get("fill"), "", allow_empty=True),
+                "fill_mid": _clean_hex(raw.get("fill_mid"), "", allow_empty=True),
                 "fill_end": _clean_hex(raw.get("fill_end"), "", allow_empty=True),
                 "fill_alpha": _clamp_float(raw.get("fill_alpha", 1.0), 0.0, 1.0, 1.0),
+                "fill_mid_alpha": _clamp_float(raw.get("fill_mid_alpha", 1.0), 0.0, 1.0, 1.0),
                 "fill_end_alpha": _clamp_float(raw.get("fill_end_alpha", 1.0), 0.0, 1.0, 1.0),
                 "gradient_dir": grad_dir,
                 "stroke": _clean_hex(raw.get("stroke"), "", allow_empty=True),
                 "stroke_pct": _clamp_float(raw.get("stroke_pct", 0.25), 0.05, 3.0, 0.25),
                 "radius_pct": _clamp_float(raw.get("radius_pct", 0.0), 0.0, 50.0, 0.0),
+                "shadow": bool(raw.get("shadow", False)),
             }
         )
     elif el_type == "svg":
@@ -244,6 +248,7 @@ def sanitize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any] | No
                 "h_pct": _clamp_float(raw.get("h_pct", 8.0), 0.5, 100.0, 8.0),
                 "keep_aspect": bool(raw.get("keep_aspect", True)),
                 "color": _clean_hex(raw.get("color"), "", allow_empty=True),
+                "shadow": bool(raw.get("shadow", False)),
             }
         )
     elif el_type == "line":
@@ -449,6 +454,38 @@ def apply_ai_response_to_config(ai_payload: dict[str, Any], config) -> tuple[dic
     if ai_payload.get("summary") and not blueprint.get("summary"):
         blueprint["summary"] = str(ai_payload["summary"]).strip()
 
+    # Deterministic visibility guards so DeepSeek never leaves elements stranded in a 0px frame strip
+    elements = blueprint.get("elements", [])
+    if not config.frame.enabled:
+        for el in elements:
+            reg = el.get("region", "")
+            if reg in ("frame_bottom", "frame_top", "frame_left", "frame_right"):
+                el["region"] = "photo"
+                if el.get("type") == "line":
+                    for k in ("y1_pct", "y2_pct"):
+                        v = float(el.get(k, 50.0))
+                        el[k] = (86.0 + v * 0.13) if reg == "frame_bottom" else ((1.0 + v * 0.13) if reg == "frame_top" else v)
+                elif "y_pct" in el:
+                    v = float(el.get("y_pct", 50.0))
+                    if reg == "frame_bottom":
+                        el["y_pct"] = round(86.0 + v * 0.13, 2)
+                        if "h_pct" in el:
+                            el["h_pct"] = round(max(1.5, float(el["h_pct"]) * 0.14), 2)
+                    elif reg == "frame_top":
+                        el["y_pct"] = round(1.0 + v * 0.13, 2)
+                        if "h_pct" in el:
+                            el["h_pct"] = round(max(1.5, float(el["h_pct"]) * 0.14), 2)
+    elif config.frame.mode == "custom" and config.frame.custom_unit == "percent":
+        used_regions = {el.get("region") for el in elements if el.get("enabled", True)}
+        if "frame_bottom" in used_regions and config.frame.custom_bottom < 2.0:
+            config.frame.custom_bottom = 12.0
+        if "frame_top" in used_regions and config.frame.custom_top < 2.0:
+            config.frame.custom_top = 8.0
+        if "frame_left" in used_regions and config.frame.custom_left < 2.0:
+            config.frame.custom_left = 6.0
+        if "frame_right" in used_regions and config.frame.custom_right < 2.0:
+            config.frame.custom_right = 6.0
+
     config.theme.style = "ai_custom"
     config.theme.ai_blueprint = copy.deepcopy(blueprint)
     if blueprint.get("name"):
@@ -456,8 +493,120 @@ def apply_ai_response_to_config(ai_payload: dict[str, Any], config) -> tuple[dic
     return blueprint, blueprint.get("summary") or f"已生成水印方案「{blueprint['name']}」（共 {len(blueprint['elements'])} 个可调元素）"
 
 
-def snapshot_config_for_ai(config) -> dict[str, Any]:
-    """Build a compact JSON snapshot of the user's current frame + AI blueprint for multi-turn refinement."""
+def _hex_luminance(hex_color: str) -> float | None:
+    s = _clean_hex(hex_color, "", allow_empty=True)
+    if len(s) != 7:
+        return None
+    r, g, b = int(s[1:3], 16) / 255.0, int(s[3:5], 16) / 255.0, int(s[5:7], 16) / 255.0
+
+    def _lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def _contrast_ratio(hex1: str, hex2: str) -> float | None:
+    l1, l2 = _hex_luminance(hex1), _hex_luminance(hex2)
+    if l1 is None or l2 is None:
+        return None
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def audit_blueprint_issues(blueprint: dict[str, Any] | None, frame_info: dict[str, Any] | None = None) -> list[str]:
+    """Deterministically detect concrete geometric, contrast, and region defects to feed into Pass-2 critique."""
+    if not isinstance(blueprint, dict):
+        return ["当前蓝图为空，请生成完整元素列表。"]
+    elements = [el for el in blueprint.get("elements", []) if isinstance(el, dict) and el.get("enabled", True)]
+    if not elements:
+        return ["elements 为空，请补充完整的色带、图标与文字元素。"]
+
+    issues: list[str] = []
+    frame_enabled = bool((frame_info or {}).get("enabled", True))
+    frame_color = str((frame_info or {}).get("color", "#F4F2ED") or "#F4F2ED")
+
+    # 1. Check elements accidentally targeting zero-size frame regions
+    if not frame_enabled:
+        bad_reg = [el.get("name", el.get("id", "?")) for el in elements if el.get("region") in ("frame_top", "frame_bottom", "frame_left", "frame_right")]
+        if bad_reg:
+            issues.append(f"画框已关闭但元素 {bad_reg[:4]} 仍放在 frame_* 区域导致不可见，请改为 region='photo'。")
+
+    # 2. Check text readability / contrast against underlying rect or frame background
+    rects_by_region: dict[str, list[dict[str, Any]]] = {}
+    texts_by_region: dict[str, list[dict[str, Any]]] = {}
+    for idx, el in enumerate(elements):
+        reg = str(el.get("region", "frame_bottom"))
+        if el.get("type") == "rect" and el.get("fill"):
+            rects_by_region.setdefault(reg, []).append({**el, "_z": idx})
+        elif el.get("type") == "text":
+            texts_by_region.setdefault(reg, []).append({**el, "_z": idx})
+
+    for reg, t_list in texts_by_region.items():
+        r_list = rects_by_region.get(reg, [])
+        for t in t_list:
+            tx = float(t.get("x_pct", 50.0))
+            ty = float(t.get("y_pct", 50.0))
+            if ty < 1.5 or ty > 98.8:
+                issues.append(f"文字「{t.get('name', t.get('text', ''))[:12]}」的 y_pct={ty:.1f}% 过于贴近边缘，易被裁切。")
+            # Find topmost covering rect behind this text
+            bg_hex = ""
+            if t.get("bg_color"):
+                bg_hex = str(t["bg_color"])
+            else:
+                for r in reversed(r_list):
+                    if r["_z"] > t["_z"]:
+                        continue
+                    rx, ry = float(r.get("x_pct", 0.0)), float(r.get("y_pct", 0.0))
+                    rw, rh = float(r.get("w_pct", 0.0)), float(r.get("h_pct", 0.0))
+                    if (rx - 2.0) <= tx <= (rx + rw + 2.0) and (ry - 0.5) <= ty <= (ry + rh + 0.5):
+                        if float(r.get("fill_alpha", 1.0)) >= 0.45:
+                            bg_hex = str(r.get("fill", ""))
+                            break
+                if not bg_hex and reg.startswith("frame_") and frame_enabled and (frame_info or {}).get("style", "solid") == "solid":
+                    bg_hex = frame_color
+            if bg_hex:
+                cr = _contrast_ratio(str(t.get("color", "#1A1A1A")), bg_hex)
+                if cr is not None and cr < 2.8:
+                    issues.append(
+                        f"文字「{t.get('name', '')[:12]}」(色 {t.get('color')}) 与背景 {bg_hex} 对比度过低 ({cr:.1f}:1)，请提高明暗对比。"
+                    )
+
+        # 3. Check vertical overlap between sibling text items in the same horizontal span
+        for i in range(len(t_list)):
+            for j in range(i + 1, len(t_list)):
+                a, b = t_list[i], t_list[j]
+                if a.get("vertical") or b.get("vertical"):
+                    continue
+                ya, yb = float(a.get("y_pct", 50.0)), float(b.get("y_pct", 50.0))
+                sa, sb = float(a.get("size_pct", 2.0)), float(b.get("size_pct", 2.0))
+                min_y_gap = (sa + sb) * (0.48 if reg == "photo" else 3.2)
+                if abs(ya - yb) >= min_y_gap:
+                    continue
+
+                def _x_span(el: dict[str, Any]) -> tuple[float, float]:
+                    x = float(el.get("x_pct", 50.0))
+                    w = min(float(el.get("max_w_pct", 50.0)), max(8.0, len(str(el.get("text", ""))) * float(el.get("size_pct", 2.0)) * 0.72))
+                    al = str(el.get("align", "center")).lower()
+                    if al == "left":
+                        return x, x + w
+                    if al == "right":
+                        return x - w, x
+                    return x - w * 0.5, x + w * 0.5
+
+                ax0, ax1 = _x_span(a)
+                bx0, bx1 = _x_span(b)
+                if min(ax1, bx1) - max(ax0, bx0) > 2.5:
+                    issues.append(
+                        f"文字「{a.get('name', '')[:10]}」(y={ya:.1f}%) 与「{b.get('name', '')[:10]}」(y={yb:.1f}%) 可能发生重叠，请拉开间距或错开水平区间。"
+                    )
+                    if len(issues) >= 8:
+                        return issues[:8]
+
+    return issues[:8]
+
+
+def snapshot_config_for_ai(config, photo=None) -> dict[str, Any]:
+    """Build a compact JSON snapshot of the user's current frame + AI blueprint + target photo geometry."""
     f = config.frame
     frame_info: dict[str, Any] = {
         "enabled": f.enabled,
@@ -476,8 +625,18 @@ def snapshot_config_for_ai(config) -> dict[str, Any]:
         frame_info["right_pct"] = f.custom_right
 
     bp = config.theme.ai_blueprint if config.theme.style == "ai_custom" else None
-    return {
+    snap: dict[str, Any] = {
         "frame": frame_info,
         "blueprint": sanitize_blueprint(bp) if isinstance(bp, dict) else None,
         "user_signature_text": config.signature.text,
     }
+    if photo is not None and getattr(photo, "width", 0) > 0 and getattr(photo, "height", 0) > 0:
+        w, h = int(photo.width), int(photo.height)
+        orient = "landscape" if w > h * 1.05 else ("portrait" if h > w * 1.05 else "square")
+        snap["target_canvas"] = {
+            "width": w,
+            "height": h,
+            "aspect_label": getattr(photo, "aspect_label", f"{w}:{h}"),
+            "orientation": orient,
+        }
+    return snap

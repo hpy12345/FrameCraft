@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -48,21 +47,21 @@ def _open_folder(path: Path) -> None:
         subprocess.Popen(["xdg-open", str(path)])
 
 
-class ExportPanel(QGroupBox):
+class ExportPanel(QWidget):
     config_changed = Signal()
 
     def __init__(self, cfg: ExportConfig, parent: QWidget | None = None) -> None:
-        super().__init__("导出设置", parent)
+        super().__init__(parent)
         self._cfg = cfg
         self._current_photo: PhotoItem | None = None
         self._syncing = False
 
         root = QVBoxLayout(self)
-        root.setSpacing(13)
-        root.setContentsMargins(14, 16, 14, 14)
+        root.setSpacing(10)
+        root.setContentsMargins(6, 4, 6, 8)
 
         form = QFormLayout()
-        form.setSpacing(12)
+        form.setSpacing(10)
 
         dir_row = QHBoxLayout()
         dir_row.setSpacing(5)
@@ -71,8 +70,10 @@ class ExportPanel(QGroupBox):
         self._ed_dir.setMinimumWidth(90)
         self._ed_dir.textChanged.connect(self._on_changed)
         btn_browse = QPushButton("选择")
+        btn_browse.setObjectName("compactButton")
         btn_browse.clicked.connect(self._browse_dir)
         btn_open = QPushButton("打开")
+        btn_open.setObjectName("compactButton")
         btn_open.setToolTip("在资源管理器中打开导出目录")
         btn_open.clicked.connect(self._open_dir)
         dir_row.addWidget(self._ed_dir, 1)
@@ -92,13 +93,14 @@ class ExportPanel(QGroupBox):
         self._cb_format.currentIndexChanged.connect(self._on_changed)
         form.addRow("输出格式", self._cb_format)
 
+        self._lbl_quality = QLabel("JPG 质量")
         self._sl_quality = AcrSlider(70.0, 100.0, 100.0, decimals=0, step=1.0, suffix="")
         self._sl_quality.value_changed.connect(self._on_changed)
-        form.addRow("JPG 质量", self._sl_quality)
+        form.addRow(self._lbl_quality, self._sl_quality)
 
         root.addLayout(form)
 
-        self._chk_sub0 = QCheckBox("JPG 关闭色度抽样")
+        self._chk_sub0 = QCheckBox("JPG 关闭色度抽样 (4:4:4)")
         self._chk_sub0.setToolTip("启用 4:4:4 全色彩采样 (subsampling=0)，文字与签名边缘更锐利。")
         self._chk_icc = QCheckBox("保留原图 ICC 色彩配置")
         self._chk_icc.setToolTip("完整写回源图 sRGB / Display P3 / Adobe RGB 等色彩配置文件。")
@@ -119,6 +121,12 @@ class ExportPanel(QGroupBox):
 
         self.sync_from_config(cfg)
 
+    def _update_format_visibility(self) -> None:
+        show_jpg = self._cfg.format_mode in ("original", "jpg")
+        self._lbl_quality.setVisible(show_jpg)
+        self._sl_quality.setVisible(show_jpg)
+        self._chk_sub0.setVisible(show_jpg)
+
     def sync_from_config(self, cfg: ExportConfig) -> None:
         self._cfg = cfg
         self._syncing = True
@@ -132,6 +140,7 @@ class ExportPanel(QGroupBox):
         self._chk_overwrite.setChecked(cfg.overwrite_existing)
         self._chk_auto_remove.setChecked(cfg.auto_remove_exported)
         self._syncing = False
+        self._update_format_visibility()
         self.update_filename_preview(self._current_photo)
 
     def update_filename_preview(self, photo: PhotoItem | None) -> None:
@@ -153,6 +162,7 @@ class ExportPanel(QGroupBox):
         self._cfg.preserve_exif = self._chk_exif.isChecked()
         self._cfg.overwrite_existing = self._chk_overwrite.isChecked()
         self._cfg.auto_remove_exported = self._chk_auto_remove.isChecked()
+        self._update_format_visibility()
         self.update_filename_preview(self._current_photo)
         self.config_changed.emit()
 

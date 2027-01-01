@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from framecraft.core.ai_client import (
+    is_deepseek_model,
     request_ai_visual_self_refinement,
     request_ai_watermark_iteration,
     test_ai_connection,
@@ -396,7 +397,10 @@ class AiWatermarkDialog(QDialog):
         refine_row.addWidget(self._btn_manual_refine)
         root.addLayout(refine_row)
 
-        self._chk_send_user_photo = QCheckBox("精修时附带我的当前照片缩略底图（不勾选则仅用灰色占位图，保护原图隐私）")
+        self._chk_send_user_photo = QCheckBox("精修附带当前照片底图（不勾选仅用占位图）")
+        self._chk_send_user_photo.setToolTip(
+            "默认关闭以保护原图隐私：视觉精修时仅将水印渲染在灰色中性底图上发给 AI 对比；勾选后才会附带当前照片缩略底图。"
+        )
         self._chk_send_user_photo.setChecked(bool(self._api_cfg.allow_photo_preview_upload))
         self._chk_send_user_photo.setStyleSheet("color:#9A9AA8; font-size:11px;")
         self._chk_send_user_photo.toggled.connect(self._on_photo_privacy_toggled)
@@ -498,7 +502,8 @@ class AiWatermarkDialog(QDialog):
 
     def _refresh_api_status(self) -> None:
         if self._api_cfg.is_configured():
-            self._lbl_api_status.setText(f"● 已接入 AI：{self._api_cfg.model}")
+            tag = " · 已开启 DeepSeek 视觉标尺增强" if is_deepseek_model(self._api_cfg) else ""
+            self._lbl_api_status.setText(f"● 已接入 AI：{self._api_cfg.model}{tag}")
             self._lbl_api_status.setStyleSheet("color:#86C28E; font-weight:600; font-size:11px;")
         else:
             self._lbl_api_status.setText("○ 尚未配置 AI API，请先点击右侧「⚙ API 设置」填入 Key")
@@ -509,7 +514,7 @@ class AiWatermarkDialog(QDialog):
             "<div style='color:#9A9AA8; font-size:11px; line-height:1.6;'>"
             "<b style='color:#E5C48D;'>欢迎使用 AI 复刻水印工作台</b><br>"
             "1. 上传任意好看的水印/画框参考图（或直接输入文字描述），点击「✨ 生成 / 迭代」。<br>"
-            "2. 生成的结果会<b>实时渲染到主画布</b>，并自动转化为参数化图层——您既可以继续多轮对话让 AI 微调，也可以直接在右侧「水印 → 特色」面板里手动改字号、颜色、位置、文案与 EXIF 占位符。<br>"
+            "2. 生成的结果会<b>实时渲染到主画布</b>，并自动转化为参数化图层——既可继续对话微调，也可直接在画布中点击拖拽对齐或在右侧面板精调文案、字号与颜色。<br>"
             "3. 满意后点击「💾 保存为样式预设」，即可随时批量套用到所有照片。"
             "</div>"
         ]
@@ -786,7 +791,7 @@ class AiWatermarkDialog(QDialog):
             self._append_bubble(
                 "assistant",
                 f"已应用「{self._last_bp_name}」（共 {el_count} 个可调元素）\n{summary}\n"
-                "提示：您可以继续发消息微调，或在右侧「水印 → 特色」中直接手动滑杆微调任意元素。",
+                "提示：可继续发消息微调，或直接在画布中点击拖拽元素、在右侧面板精调细节。",
             )
             return
 
@@ -823,7 +828,7 @@ class AiWatermarkDialog(QDialog):
         self._append_bubble(
             "assistant",
             f"✓ 已完成视觉对比精修：「{self._last_bp_name}」（共 {el_count2} 个可调元素）\n{summary2}\n"
-            "提示：不满意可继续发消息微调，或在右侧「水印 → 特色」中直接手动修改任意元素。",
+            "提示：可继续发消息微调，或直接在画布中点击拖拽元素、在右侧面板精调细节。",
         )
         self.blueprint_generated.emit(refined_payload)
 

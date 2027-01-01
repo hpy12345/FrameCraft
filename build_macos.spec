@@ -84,8 +84,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "影框印记",
         "CFBundleDisplayName": "影框印记 · FrameCraft",
-        "CFBundleShortVersionString": "4.1",
-        "CFBundleVersion": "4.1",
+        "CFBundleShortVersionString": "4.2",
+        "CFBundleVersion": "4.2",
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "12.0",
     },

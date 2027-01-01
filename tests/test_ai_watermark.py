@@ -13,9 +13,13 @@ from PIL import Image, ImageCms
 from PySide6.QtWidgets import QApplication
 
 from framecraft.core.ai_client import (
+    analyze_reference_image,
+    build_full_and_zoom_sheet_data_url,
+    build_ruler_zoom_sheet_data_url,
     encode_pil_image_data_url,
     encode_reference_image_data_url,
     extract_json_object,
+    is_deepseek_model,
     request_ai_visual_self_refinement,
     request_ai_watermark_iteration,
 )
@@ -26,7 +30,9 @@ from framecraft.core.frame_math import compute_frame_margins
 from framecraft.core.renderer import PhotoRenderer, inspect_photo_metadata
 from framecraft.models.ai_blueprint import (
     apply_ai_response_to_config,
+    audit_blueprint_issues,
     sanitize_blueprint,
+    sanitize_svg_code,
     snapshot_config_for_ai,
 )
 from framecraft.models.ai_settings import AiApiConfig
@@ -451,3 +457,147 @@ def test_ai_gradient_svg_shadow_and_visual_self_refinement(tmp_path: Path, font_
 
     win.close()
     qapp.processEvents()
+
+
+def test_deepseek_specialized_visual_pipeline_auditor_and_repair(tmp_path: Path, font_manager: FontManager):
+    """Verify DeepSeek visual pre-analyzer, ruler sheets, layout auditor, 3-stop gradient, SVG & repair retry."""
+    # 1. Model detection
+    ds_cfg = AiApiConfig(provider="deepseek", base_url="https://api.deepseek.com", api_key="sk-ds", model="deepseek-flash")
+    oa_cfg = AiApiConfig(provider="openai", base_url="https://api.openai.com/v1", api_key="sk-oa", model="gpt-4o")
+    assert is_deepseek_model(ds_cfg) is True
+    assert is_deepseek_model(oa_cfg) is False
+
+    # 2. Outer frame vs photo-overlay local visual pre-analysis
+    framed_p = tmp_path / "framed_ref.png"
+    framed = np.full((600, 900, 3), (244, 242, 237), dtype=np.uint8)
+    rng = np.random.default_rng(7)
+    framed[40:490, 50:850] = rng.integers(10, 220, size=(450, 800, 3), dtype=np.uint8)
+    Image.fromarray(framed, mode="RGB").save(str(framed_p), format="PNG")
+    f_info = analyze_reference_image(framed_p)
+    assert f_info["has_outer_frame"] is True
+    assert f_info["borders_pct"]["bottom"] >= 14.0
+    assert f_info["frame_hex"].startswith("#F")
+
+    overlay_p = tmp_path / "overlay_ref.png"
+    ov = rng.integers(40, 200, size=(900, 600, 3), dtype=np.uint8)
+    ov[820:900, :120] = (196, 24, 32)   # vivid red time badge
+    ov[820:900, 120:] = (10, 34, 89)    # deep broadcast blue bar
+    Image.fromarray(ov, mode="RGB").save(str(overlay_p), format="PNG")
+    ov_info = analyze_reference_image(overlay_p)
+    assert ov_info["has_outer_frame"] is False
+    assert ov_info["focus_zone"] == "bottom"
+    assert len(ov_info["zone_palette"]) >= 2
+
+    # 3. Magnified ruler sheets encode cleanly
+    zoom_url = build_ruler_zoom_sheet_data_url(overlay_p, focus_y_range=ov_info["focus_y_range"])
+    full_zoom_url = build_full_and_zoom_sheet_data_url(overlay_p, focus_y_range=ov_info["focus_y_range"], label="REF")
+    assert zoom_url.startswith("data:image/jpeg;base64,")
+    assert full_zoom_url.startswith("data:image/jpeg;base64,")
+
+    # 4. DeepSeek Pass-1 attaches 2 images (original + ruler zoom), extra DeepSeek guidance, and error-aware retry
+    calls: list[tuple[list[dict], dict]] = []
+    valid_reply = json.dumps(
+        {
+            "analysis": {"layout_type": "photo_overlay", "palette_hex": ["#0A2259", "#C41820"]},
+            "summary": "DeepSeek 精准复刻广播通栏",
+            "frame": {"enabled": False},
+            "blueprint": {
+                "name": "广播新闻通栏",
+                "elements": [
+                    {
+                        "id": "bar",
+                        "name": "金属渐变主条",
+                        "type": "rect",
+                        "region": "photo",
+                        "x_pct": 14.0,
+                        "y_pct": 90.0,
+                        "w_pct": 86.0,
+                        "h_pct": 6.0,
+                        "fill": "#FFFFFF",
+                        "fill_mid": "#E2E8F0",
+                        "fill_end": "#94A3B8",
+                        "shadow": True,
+                    },
+                    {
+                        "id": "badge_svg",
+                        "name": "含&字符矢量标",
+                        "type": "svg",
+                        "region": "photo",
+                        "x_pct": 1.0,
+                        "y_pct": 90.0,
+                        "w_pct": 12.0,
+                        "h_pct": 6.0,
+                        "shadow": True,
+                        "svg_code": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><title>A & B</title><circle cx='50' cy='50' r='40' fill='#1B75D0'/></svg>",
+                    },
+                ],
+            },
+        },
+        ensure_ascii=False,
+    )
+
+    def _fake_post(_api, messages, **kwargs):
+        calls.append((messages, kwargs))
+        if len(calls) == 1:
+            return '{"summary": "broken", "blueprint": {"name": "x", "elements": ['  # malformed JSON -> trigger repair
+        return valid_reply
+
+    with patch("framecraft.core.ai_client._post_chat_completion", side_effect=_fake_post):
+        out = request_ai_watermark_iteration(
+            ds_cfg,
+            "",
+            reference_image_path=overlay_p,
+            current_state={"target_canvas": {"width": 1500, "height": 1000, "aspect_label": "3:2", "orientation": "landscape"}},
+        )
+        assert len(calls) == 2
+        # Pass-1 system prompt includes DeepSeek-specialized directives & attaches 2 images (ref + ruler zoom)
+        sys_msg = calls[0][0][0]["content"]
+        assert "DeepSeek" in sys_msg
+        assert calls[0][1]["temperature"] == pytest.approx(0.15)
+        user_blocks = calls[0][0][-1]["content"]
+        assert isinstance(user_blocks, list)
+        assert len([b for b in user_blocks if b.get("type") == "image_url"]) == 2
+        # Error-aware repair retry drops temperature to 0.05 and reports parse error
+        assert calls[1][1]["temperature"] == pytest.approx(0.05)
+        assert "上一轮回复未能解析" in calls[1][0][-1]["content"]
+        assert out["blueprint"]["elements"][0]["fill_mid"] == "#E2E8F0"
+        assert out["blueprint"]["elements"][0]["shadow"] is True
+        # Bare '&' inside SVG survived XML sanitization!
+        assert "<circle" in out["blueprint"]["elements"][1]["svg_code"]
+
+    # 5. Deterministic layout auditor catches low contrast & overlapping texts + zero-height region guard
+    bad_bp = {
+        "name": "缺陷测试",
+        "elements": [
+            {"id": "r1", "name": "深蓝条", "type": "rect", "region": "photo", "x_pct": 0, "y_pct": 90, "w_pct": 100, "h_pct": 8, "fill": "#0A2259"},
+            {"id": "t1", "name": "暗字标题", "type": "text", "region": "photo", "text": "看不清", "x_pct": 50, "y_pct": 94, "size_pct": 3.0, "color": "#111A30"},
+            {"id": "t2", "name": "重叠副标", "type": "text", "region": "photo", "text": "撞在一起", "x_pct": 50, "y_pct": 94.5, "size_pct": 2.5, "color": "#FFFFFF"},
+        ],
+    }
+    issues = audit_blueprint_issues(bad_bp, {"enabled": False})
+    assert any("对比度过低" in s for s in issues)
+    assert any("重叠" in s for s in issues)
+
+    # Stranded frame_bottom element gets deterministically remapped to photo when frame.enabled=False
+    cfg_guard = AppConfig()
+    apply_ai_response_to_config(
+        {
+            "frame": {"enabled": False},
+            "blueprint": {
+                "name": "区域兜底",
+                "elements": [{"id": "t", "type": "text", "region": "frame_bottom", "text": "HI", "x_pct": 50, "y_pct": 50}],
+            },
+        },
+        cfg_guard,
+    )
+    assert cfg_guard.theme.ai_blueprint["elements"][0]["region"] == "photo"
+    assert cfg_guard.theme.ai_blueprint["elements"][0]["y_pct"] >= 86.0
+
+    # Render 3-stop gradient + shadowed SVG end-to-end
+    cfg_render = AppConfig()
+    apply_ai_response_to_config(json.loads(valid_reply), cfg_render)
+    photo = inspect_photo_metadata(overlay_p)
+    rendered, _ = PhotoRenderer(font_manager).render_preview(photo, cfg_render, max_edge=640)
+    assert rendered.width > 0 and rendered.height > 0
+    assert sanitize_svg_code("<svg viewBox='0 0 10 10'><title>X & Y</title><rect width='10' height='10'/></svg>") != ""
+

@@ -205,28 +205,39 @@ class MainWindow(QMainWindow):
         btn_add_dir = QPushButton("导入文件夹")
         btn_add_dir.clicked.connect(self._import_folder)
 
-        btn_fit = QPushButton("适应窗口")
+        btn_fit = QPushButton("适应")
+        btn_fit.setToolTip("缩放至适应窗口（双击空白画布同样生效）")
         btn_fit.clicked.connect(lambda: self._canvas.fit_to_window())
         btn_100 = QPushButton("100%")
         btn_100.clicked.connect(lambda: self._canvas.set_zoom_actual())
         btn_zin = QPushButton("＋")
-        btn_zin.setFixedWidth(34)
+        btn_zin.setFixedWidth(32)
         btn_zin.clicked.connect(lambda: self._canvas.zoom_step(1.2))
         btn_zout = QPushButton("－")
-        btn_zout.setFixedWidth(34)
+        btn_zout.setFixedWidth(32)
         btn_zout.clicked.connect(lambda: self._canvas.zoom_step(1.0 / 1.2))
 
-        btn_ai = QPushButton("✨ AI 复刻水印")
+        self._btn_undo = QPushButton("↩")
+        self._btn_undo.setObjectName("subtleButton")
+        self._btn_undo.setFixedWidth(32)
+        self._btn_undo.setEnabled(False)
+        self._btn_undo.setToolTip("撤销上一步视觉调整 (Ctrl+Z)")
+        self._btn_undo.clicked.connect(self.undo_visual_change)
+
+        self._btn_redo = QPushButton("↪")
+        self._btn_redo.setObjectName("subtleButton")
+        self._btn_redo.setFixedWidth(32)
+        self._btn_redo.setEnabled(False)
+        self._btn_redo.setToolTip("重做视觉调整 (Ctrl+Shift+Z / Ctrl+Y)")
+        self._btn_redo.clicked.connect(self.redo_visual_change)
+
+        btn_ai = QPushButton("✨ AI 复刻")
         btn_ai.setToolTip("上传参考图或文字描述，接入 AI API 快速生成并多轮微调可编辑水印")
         btn_ai.setStyleSheet(
             "QPushButton { border:1px solid #8A6B3A; background-color:#262118; color:#F2D49E; font-weight:600; }"
             "QPushButton:hover { background-color:#332A1C; border-color:#D4A359; }"
         )
         btn_ai.clicked.connect(self._open_ai_studio)
-
-        btn_reset = QPushButton("恢复默认设置")
-        btn_reset.setObjectName("subtleButton")
-        btn_reset.clicked.connect(self._reset_defaults)
 
         self._btn_toolbar_export = QPushButton("开始批量导出")
         self._btn_toolbar_export.setObjectName("primaryButton")
@@ -244,8 +255,10 @@ class MainWindow(QMainWindow):
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tb.addWidget(spacer)
 
+        tb.addWidget(self._btn_undo)
+        tb.addWidget(self._btn_redo)
+        tb.addSeparator()
         tb.addWidget(btn_ai)
-        tb.addWidget(btn_reset)
         tb.addWidget(self._btn_toolbar_export)
 
     def _build_scope_bar(self) -> QFrame:
@@ -317,6 +330,7 @@ class MainWindow(QMainWindow):
         self._preset_bar = StylePresetBar(self._preset_mgr, self._active_cfg)
         self._preset_bar.preset_applied.connect(self._apply_preset)
         self._preset_bar.status_message.connect(self._show_status_toast)
+        self._preset_bar.reset_defaults_requested.connect(self._reset_defaults)
         right_lay.addWidget(self._preset_bar)
 
         self._frame_panel = FramePanel(self._active_cfg.frame)
@@ -361,12 +375,9 @@ class MainWindow(QMainWindow):
         self._status_photo = QLabel("就绪 · 拖拽照片即可开始")
         self._status_scope = QLabel("全局模式")
         self._status_scope.setStyleSheet("color:#9A9AA6;")
-        self._status_font = QLabel(f"签名字体：{self._active_cfg.signature.font_family}")
         self._status_zoom = QLabel("100%")
         sb.addWidget(self._status_photo, 1)
         sb.addPermanentWidget(self._status_scope)
-        sb.addPermanentWidget(QLabel("  |  "))
-        sb.addPermanentWidget(self._status_font)
         sb.addPermanentWidget(QLabel("  |  "))
         sb.addPermanentWidget(self._status_zoom)
 
@@ -419,11 +430,18 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     # ---------------- Global Undo / Redo & Auto Color ----------------
+    def _update_undo_buttons(self) -> None:
+        if hasattr(self, "_btn_undo"):
+            self._btn_undo.setEnabled(bool(self._undo_stack))
+        if hasattr(self, "_btn_redo"):
+            self._btn_redo.setEnabled(bool(self._redo_stack))
+
     def _reset_undo_baseline(self) -> None:
         self._undo_commit_timer.stop()
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._last_visual_snapshot = extract_visual_dict(self._active_cfg)
+        self._update_undo_buttons()
 
     def _commit_undo_snapshot(self) -> None:
         self._undo_commit_timer.stop()
@@ -434,6 +452,7 @@ class MainWindow(QMainWindow):
                 self._undo_stack.pop(0)
             self._redo_stack.clear()
             self._last_visual_snapshot = cur
+            self._update_undo_buttons()
 
     def _restore_visual_snapshot(self, snap: dict) -> None:
         self._undo_commit_timer.stop()
@@ -450,9 +469,9 @@ class MainWindow(QMainWindow):
         self._frame_panel.sync_from_config(self._active_cfg.frame)
         self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
         self._watermark_panel.sync_from_config(self._active_cfg)
-        self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         self._refresh_scene_overlay(reset_fit=False)
         self._last_visual_snapshot = extract_visual_dict(self._active_cfg)
+        self._update_undo_buttons()
 
     def undo_visual_change(self) -> bool:
         self._commit_undo_snapshot()
@@ -525,7 +544,6 @@ class MainWindow(QMainWindow):
         self._frame_panel.sync_from_config(cfg.frame)
         self._frame_panel.update_photo_readout(self._current_photo(), cfg.theme.style)
         self._watermark_panel.sync_from_config(cfg)
-        self._status_font.setText(f"签名字体：{cfg.signature.font_family}")
         self._reset_undo_baseline()
 
     def _sync_scope_ui(self) -> None:
@@ -1033,14 +1051,13 @@ class MainWindow(QMainWindow):
         self._watermark_panel.select_theme_tab(self._active_cfg.theme.style != "none")
         if self._active_cfg.theme.style != "none":
             self._inspector_tabs.setCurrentIndex(1)
-        self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         self._refresh_scene_overlay(reset_fit=False)
         self._commit_undo_snapshot()
 
     def _open_ai_studio(self) -> None:
         if self._ai_dialog is None:
             self._ai_dialog = AiWatermarkDialog(
-                snapshot_provider=lambda: snapshot_config_for_ai(self._active_cfg),
+                snapshot_provider=lambda: snapshot_config_for_ai(self._active_cfg, self._current_photo()),
                 visual_backup_provider=lambda: extract_visual_dict(self._active_cfg),
                 preview_data_url_provider=self._render_current_preview_data_url,
                 parent=self,
@@ -1123,7 +1140,6 @@ class MainWindow(QMainWindow):
             setattr(self._global_cfg, "_corrupt_recovery", False)
         self._persist_active_override_if_needed()
         self._frame_panel.update_photo_readout(self._current_photo(), self._active_cfg.theme.style)
-        self._status_font.setText(f"签名字体：{self._active_cfg.signature.font_family}")
         if not self._overlay_timer.isActive():
             self._overlay_timer.start()
         self._undo_commit_timer.start()

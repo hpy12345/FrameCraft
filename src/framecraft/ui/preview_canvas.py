@@ -5,14 +5,12 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QDragEnterEvent,
     QDropEvent,
     QFont,
-    QImage,
     QMouseEvent,
     QPainter,
     QPainterPath,
@@ -26,13 +24,6 @@ from PySide6.QtWidgets import QWidget
 from framecraft.core.canvas_elements import CanvasElement, SnapGuide, compute_smart_snap
 from framecraft.core.frame_math import FrameLayout
 from framecraft.core.renderer import PreviewPixmapStamp
-
-
-def pil_to_qpixmap(img: Image.Image) -> QPixmap:
-    rgb = img.convert("RGB")
-    data = rgb.tobytes("raw", "RGB")
-    qimg = QImage(data, rgb.width, rgb.height, rgb.width * 3, QImage.Format.Format_RGB888).copy()
-    return QPixmap.fromImage(qimg)
 
 
 class PreviewCanvas(QWidget):
@@ -189,16 +180,6 @@ class PreviewCanvas(QWidget):
         if not self._element_dragging and not self._panning:
             self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.update()
-
-    def set_preview_image(self, img: Image.Image | None, reset_fit: bool = False) -> None:
-        """Legacy single-image setter preserved for compatibility."""
-        if img is None:
-            self.clear_preview()
-            return
-        pm = pil_to_qpixmap(img)
-        self.set_base_photo_pixmap(pm)
-        dummy_layout = FrameLayout(0, 0, 0, 0, pm.width(), pm.height(), "3:2", 0.0, 0.0)
-        self.update_scene_layers(dummy_layout, "#111114", [], reset_fit=reset_fit)
 
     def _compute_transform(self) -> tuple[float, float, float]:
         """Pure math viewport transform — NEVER touches layout, geometry, or scrollbars."""

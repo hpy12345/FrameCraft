@@ -141,6 +141,10 @@ QStatusBar {{
     padding: 2px 6px;
 }}
 
+QStatusBar::item {{
+    border: none;
+}}
+
 QScrollArea {{
     background-color: #16161B;
     border: none;
@@ -354,10 +358,6 @@ QTabWidget {{
     background-color: #16161B;
 }}
 
-QTabWidget#watermarkSubTabs {{
-    background-color: #1D1D23;
-}}
-
 QTabWidget::pane {{
     border: 1px solid #2A2A34;
     border-radius: 8px;
@@ -368,10 +368,6 @@ QTabWidget::pane {{
 QTabBar {{
     background-color: #16161B;
     qproperty-drawBase: 0;
-}}
-
-QTabWidget#watermarkSubTabs > QTabBar {{
-    background-color: #1D1D23;
 }}
 
 QTabBar::tab {{
@@ -393,16 +389,6 @@ QTabWidget#mainInspectorTabs > QTabBar::tab {{
 }}
 
 QTabWidget#mainInspectorTabs > QTabBar::tab:last {{
-    margin-right: 0px;
-}}
-
-QTabWidget#watermarkSubTabs > QTabBar::tab {{
-    padding: 7px 6px;
-    font-size: 12px;
-    margin-right: 4px;
-}}
-
-QTabWidget#watermarkSubTabs > QTabBar::tab:last {{
     margin-right: 0px;
 }}
 

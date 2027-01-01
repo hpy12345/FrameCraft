@@ -327,11 +327,26 @@ def _draw_element(
         if rh < rect.height() * 0.70:
             rh *= g_scale
         r_rect = QRectF(rx, ry, rw, rh)
+        rad = min(rw, rh) * (float(el.get("radius_pct", 0.0)) / 100.0)
+        if el.get("shadow"):
+            p.save()
+            sh_off = max(1.5, short_side * 0.0032)
+            p.setPen(Qt.PenStyle.NoPen)
+            for mult, alpha in ((1.8, 32), (1.0, 58)):
+                p.setBrush(QColor(0, 0, 0, alpha))
+                sr = r_rect.translated(sh_off * 0.4 * mult, sh_off * mult)
+                if rad > 0.5:
+                    p.drawRoundedRect(sr, rad, rad)
+                else:
+                    p.drawRect(sr)
+            p.restore()
         fill_hex = str(el.get("fill", "")).strip()
+        fill_mid_hex = str(el.get("fill_mid", "")).strip()
         fill_end_hex = str(el.get("fill_end", "")).strip()
         a1 = max(0.0, min(1.0, float(el.get("fill_alpha", 1.0))))
+        am = max(0.0, min(1.0, float(el.get("fill_mid_alpha", 1.0))))
         a2 = max(0.0, min(1.0, float(el.get("fill_end_alpha", 1.0))))
-        if fill_hex and (fill_end_hex or abs(a1 - a2) > 0.02):
+        if fill_hex and (fill_end_hex or fill_mid_hex or abs(a1 - a2) > 0.02):
             c1 = _qcolor(fill_hex, alpha=a1)
             c2 = _qcolor(fill_end_hex or fill_hex, alpha=a2)
             gdir = str(el.get("gradient_dir", "horizontal")).lower()
@@ -342,6 +357,8 @@ def _draw_element(
             else:
                 grad = QLinearGradient(r_rect.left(), r_rect.top(), r_rect.right(), r_rect.top())
             grad.setColorAt(0.0, c1)
+            if fill_mid_hex:
+                grad.setColorAt(0.5, _qcolor(fill_mid_hex, alpha=am))
             grad.setColorAt(1.0, c2)
             p.setBrush(grad)
         elif fill_hex:
@@ -354,7 +371,6 @@ def _draw_element(
             p.setPen(QPen(_qcolor(stroke_hex), sw))
         else:
             p.setPen(Qt.PenStyle.NoPen)
-        rad = min(rw, rh) * (float(el.get("radius_pct", 0.0)) / 100.0)
         if rad > 0.5:
             p.drawRoundedRect(r_rect, rad, rad)
         else:
@@ -366,8 +382,9 @@ def _draw_element(
         if svg_r is not None:
             sx = rect.left() + rect.width() * (float(el.get("x_pct", 5.0)) / 100.0) + g_ox
             sy = rect.top() + rect.height() * (float(el.get("y_pct", 50.0)) / 100.0) + g_oy
-            sw = max(8.0, rect.width() * (float(el.get("w_pct", 8.0)) / 100.0) * g_scale)
-            sh = max(8.0, rect.height() * (float(el.get("h_pct", 8.0)) / 100.0) * g_scale)
+            box_w = max(8.0, rect.width() * (float(el.get("w_pct", 8.0)) / 100.0) * g_scale)
+            box_h = max(8.0, rect.height() * (float(el.get("h_pct", 8.0)) / 100.0) * g_scale)
+            sw, sh = box_w, box_h
             if el.get("keep_aspect", True):
                 ds = svg_r.defaultSize()
                 if ds.width() > 0 and ds.height() > 0:
@@ -376,7 +393,18 @@ def _draw_element(
                         sw = sh * asp
                     else:
                         sh = sw / asp
-            dst = QRectF(sx, sy, sw, sh)
+            dst = QRectF(sx + (box_w - sw) * 0.5, sy + (box_h - sh) * 0.5, sw, sh)
+            if el.get("shadow"):
+                sh_off = max(1.0, min(sw, sh) * 0.04)
+                sh_tmp = QImage(max(1, int(round(sw))), max(1, int(round(sh))), QImage.Format.Format_RGBA8888_Premultiplied)
+                sh_tmp.fill(Qt.GlobalColor.transparent)
+                sp = QPainter(sh_tmp)
+                sp.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+                svg_r.render(sp, QRectF(0, 0, sh_tmp.width(), sh_tmp.height()))
+                sp.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+                sp.fillRect(sh_tmp.rect(), QColor(0, 0, 0, 110))
+                sp.end()
+                p.drawImage(dst.translated(sh_off, sh_off), sh_tmp)
             tint_hex = str(el.get("color", "")).strip()
             if tint_hex:
                 tmp = QImage(max(1, int(round(sw))), max(1, int(round(sh))), QImage.Format.Format_RGBA8888_Premultiplied)
@@ -759,8 +787,9 @@ def _measure_element_rect(
             return None, rect, True
         sx = rect.left() + rect.width() * (float(el.get("x_pct", 5.0)) / 100.0) + g_ox
         sy = rect.top() + rect.height() * (float(el.get("y_pct", 50.0)) / 100.0) + g_oy
-        sw = max(8.0, rect.width() * (float(el.get("w_pct", 8.0)) / 100.0) * g_scale)
-        sh = max(8.0, rect.height() * (float(el.get("h_pct", 8.0)) / 100.0) * g_scale)
+        box_w = max(8.0, rect.width() * (float(el.get("w_pct", 8.0)) / 100.0) * g_scale)
+        box_h = max(8.0, rect.height() * (float(el.get("h_pct", 8.0)) / 100.0) * g_scale)
+        sw, sh = box_w, box_h
         if el.get("keep_aspect", True):
             ds = svg_r.defaultSize()
             if ds.width() > 0 and ds.height() > 0:
@@ -769,7 +798,7 @@ def _measure_element_rect(
                     sw = sh * asp
                 else:
                     sh = sw / asp
-        return QRectF(sx, sy, sw, sh), rect, True
+        return QRectF(sx + (box_w - sw) * 0.5, sy + (box_h - sh) * 0.5, sw, sh), rect, True
 
     if el_type == "line":
         x1 = rect.left() + rect.width() * (float(el.get("x1_pct", 5.0)) / 100.0) + g_ox

@@ -162,3 +162,40 @@ def test_batch_export_dialog_tracks_failed_for_retry_and_drains_on_cancel(tmp_pa
 
     dlg.close()
     qapp.processEvents()
+
+
+def test_streamlined_ui_format_visibility_and_theme_close(tmp_path: Path, qapp, font_manager: FontManager):
+    from framecraft.ui.main_window import MainWindow
+
+    img_path = tmp_path / "ui_check.jpg"
+    Image.new("RGB", (600, 400), (30, 80, 120)).save(str(img_path), format="JPEG")
+
+    cfg = AppConfig()
+    pm = PresetManager(path=tmp_path / "presets.json")
+    win = MainWindow(font_manager, cfg, persist_settings=False, preset_manager=pm)
+    win._skip_close_confirm = True
+
+    try:
+        # 1. ExportPanel hides JPG-only options when PNG/TIFF is chosen
+        idx_png = win._export_panel._cb_format.findData("png")
+        win._export_panel._cb_format.setCurrentIndex(idx_png)
+        assert win._export_panel._sl_quality.isHidden()
+        assert win._export_panel._chk_sub0.isHidden()
+        idx_jpg = win._export_panel._cb_format.findData("jpg")
+        win._export_panel._cb_format.setCurrentIndex(idx_jpg)
+        assert not win._export_panel._sl_quality.isHidden()
+        assert not win._export_panel._chk_sub0.isHidden()
+
+        # 2. Applying a theme preset and clicking disable returns cleanly to style == "none"
+        natgeo = pm.get_by_name("国家地理 · 经典黄框")
+        assert natgeo is not None
+        win._apply_preset(natgeo)
+        assert win._active_cfg.theme.style == "natgeo"
+        assert win._btn_undo.isEnabled()
+
+        win._watermark_panel._on_disable_theme()
+        assert win._active_cfg.theme.style == "none"
+        assert not win._watermark_panel._theme_empty_box.isHidden()
+    finally:
+        win.close()
+        qapp.processEvents()

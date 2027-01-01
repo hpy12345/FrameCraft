@@ -6,9 +6,11 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -53,13 +55,63 @@ _PAGE_SIGNATURE = 2
 _PAGE_THEME = 3
 _PAGE_MULTI = 4
 
+_THEME_STYLE_LABELS: dict[str, str] = {key: label for label, key in THEME_STYLE_OPTIONS}
+
+
+class _CompactSpinBox(QDoubleSpinBox):
+    """Wheel-guarded flat numeric box used for compact X/Y coordinate pairs."""
+
+    def __init__(self, lo: float, hi: float, step: float = 0.5, suffix: str = "%", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setRange(lo, hi)
+        self.setDecimals(1)
+        self.setSingleStep(step)
+        self.setSuffix(suffix)
+        self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.setKeyboardTracking(False)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+def _make_xy_pair(
+    lo: float,
+    hi: float,
+    step: float,
+    on_changed,
+) -> tuple[QWidget, _CompactSpinBox, _CompactSpinBox]:
+    wrap = QWidget()
+    row = QHBoxLayout(wrap)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(6)
+
+    lx = QLabel("X")
+    lx.setObjectName("mutedLabel")
+    sx = _CompactSpinBox(lo, hi, step=step)
+    sx.setToolTip("水平位置/偏移（也可直接在画布中拖动调整）")
+    sx.valueChanged.connect(on_changed)
+
+    ly = QLabel("Y")
+    ly.setObjectName("mutedLabel")
+    sy = _CompactSpinBox(lo, hi, step=step)
+    sy.setToolTip("垂直位置/偏移（也可直接在画布中拖动调整）")
+    sy.valueChanged.connect(on_changed)
+
+    row.addWidget(lx)
+    row.addWidget(sx, 1)
+    row.addWidget(ly)
+    row.addWidget(sy, 1)
+    return wrap, sx, sy
+
 
 class WatermarkPanel(QWidget):
-    """Contextual component inspector driven by direct canvas selection or compact layer switcher."""
+    """Contextual component inspector driven by direct canvas selection or single-row layer switcher."""
 
     config_changed = Signal()
     open_ai_studio_requested = Signal()
-    component_focus_requested = Signal(str)  # Emits "native:brand" | "ai:<idx>" | "" to highlight on canvas
+    component_focus_requested = Signal(str)  # Emits "native:brand" | "ai:<id>" | "" to highlight on canvas
     align_requested = Signal(str)            # Emits "left"|"h_center"|"right"|"top"|"v_center"|"bottom"|"reset_pos"
 
     def __init__(
@@ -77,72 +129,55 @@ class WatermarkPanel(QWidget):
         self._selected_canvas_ids: list[str] = []
 
         root = QVBoxLayout(self)
-        root.setSpacing(10)
+        root.setSpacing(8)
         root.setContentsMargins(2, 2, 2, 6)
 
-        # 1. Compact Layer Switcher & Quick Toggles Card (replaces bloated double-nested tabs)
-        layer_card = QFrame()
-        layer_card.setObjectName("layerStripCard")
-        layer_card.setStyleSheet(
-            "QFrame#layerStripCard { background-color:#1A1A20; border:1px solid #2A2A34; border-radius:9px; }"
-            "QLabel { border:none; background:transparent; }"
-        )
-        lc_lay = QVBoxLayout(layer_card)
-        lc_lay.setContentsMargins(10, 8, 10, 8)
-        lc_lay.setSpacing(7)
-
-        toggle_row = QHBoxLayout()
-        toggle_row.setSpacing(8)
-        self._chk_brand_en = QCheckBox("品牌")
-        self._chk_exif_en = QCheckBox("参数")
-        self._chk_sig_en = QCheckBox("签名")
-        self._chk_brand_en.toggled.connect(self._on_quick_toggles)
-        self._chk_exif_en.toggled.connect(self._on_quick_toggles)
-        self._chk_sig_en.toggled.connect(self._on_quick_toggles)
-        toggle_row.addWidget(self._chk_brand_en)
-        toggle_row.addWidget(self._chk_exif_en)
-        toggle_row.addWidget(self._chk_sig_en)
-        toggle_row.addStretch(1)
-        lc_lay.addLayout(toggle_row)
-
-        # Compact segmented selector buttons (click to focus or let canvas click switch automatically)
+        # 1. Unified single-row layer switcher: inline enable checkbox + inspector focus (zero duplicate labels)
         seg_row = QHBoxLayout()
+        seg_row.setContentsMargins(0, 0, 0, 0)
         seg_row.setSpacing(4)
-        self._btn_seg_brand = self._make_seg_btn("品牌", _PAGE_BRAND, "native:brand")
-        self._btn_seg_exif = self._make_seg_btn("参数", _PAGE_EXIF, "native:exif")
-        self._btn_seg_sig = self._make_seg_btn("签名", _PAGE_SIGNATURE, "native:signature")
-        self._btn_seg_theme = self._make_seg_btn("特色 / AI", _PAGE_THEME, "")
-        self._seg_buttons = {
-            _PAGE_BRAND: self._btn_seg_brand,
-            _PAGE_EXIF: self._btn_seg_exif,
-            _PAGE_SIGNATURE: self._btn_seg_sig,
-            _PAGE_THEME: self._btn_seg_theme,
-        }
-        for b in self._seg_buttons.values():
-            seg_row.addWidget(b, 1)
-        lc_lay.addLayout(seg_row)
-        root.addWidget(layer_card)
 
-        # 2. Contextual Active-Selection Banner + 1-Click Alignment Toolbar
+        self._seg_pills: dict[int, QFrame] = {}
+        self._seg_labels: dict[int, QPushButton] = {}
+
+        self._chk_brand_en = QCheckBox()
+        self._chk_brand_en.setToolTip("启用/关闭相机品牌水印")
+        self._chk_brand_en.toggled.connect(self._on_quick_toggles)
+
+        self._chk_exif_en = QCheckBox()
+        self._chk_exif_en.setToolTip("启用/关闭 EXIF 拍摄参数水印")
+        self._chk_exif_en.toggled.connect(self._on_quick_toggles)
+
+        self._chk_sig_en = QCheckBox()
+        self._chk_sig_en.setToolTip("启用/关闭个人签名水印")
+        self._chk_sig_en.toggled.connect(self._on_quick_toggles)
+
+        seg_row.addWidget(self._make_layer_pill("品牌", _PAGE_BRAND, "native:brand", self._chk_brand_en), 1)
+        seg_row.addWidget(self._make_layer_pill("参数", _PAGE_EXIF, "native:exif", self._chk_exif_en), 1)
+        seg_row.addWidget(self._make_layer_pill("签名", _PAGE_SIGNATURE, "native:signature", self._chk_sig_en), 1)
+        seg_row.addWidget(self._make_layer_pill("特色/AI", _PAGE_THEME, "", None), 1)
+        root.addLayout(seg_row)
+
+        # 2. Contextual Active-Selection Banner + 1-Click Alignment Toolbar (shown ONLY when canvas has selection)
         self._ctx_card = QFrame()
         self._ctx_card.setObjectName("ctxAlignCard")
         self._ctx_card.setStyleSheet(
-            "QFrame#ctxAlignCard { background-color:#1D1A15; border:1px solid #5D4A2A; border-radius:9px; }"
+            "QFrame#ctxAlignCard { background-color:#1D1A15; border:1px solid #5D4A2A; border-radius:8px; }"
             "QLabel { border:none; background:transparent; }"
         )
         ctx_lay = QVBoxLayout(self._ctx_card)
-        ctx_lay.setContentsMargins(10, 7, 10, 8)
-        ctx_lay.setSpacing(6)
+        ctx_lay.setContentsMargins(9, 6, 9, 7)
+        ctx_lay.setSpacing(5)
 
         hdr_row = QHBoxLayout()
         hdr_row.setSpacing(6)
-        self._lbl_ctx_title = QLabel("✦ 点击画布上的文字或图标即可选中拖拽")
+        self._lbl_ctx_title = QLabel("")
         self._lbl_ctx_title.setStyleSheet("color:#F0CF95; font-weight:600; font-size:12px;")
         self._btn_ctx_clear = QPushButton("×")
         self._btn_ctx_clear.setObjectName("subtleButton")
-        self._btn_ctx_clear.setFixedSize(24, 24)
+        self._btn_ctx_clear.setFixedSize(22, 22)
         self._btn_ctx_clear.setStyleSheet("padding:0px; font-size:14px; font-weight:600;")
-        self._btn_ctx_clear.setToolTip("取消画布选中")
+        self._btn_ctx_clear.setToolTip("取消画布选中 (Esc)")
         self._btn_ctx_clear.clicked.connect(lambda: self.component_focus_requested.emit(""))
         hdr_row.addWidget(self._lbl_ctx_title, 1)
         hdr_row.addWidget(self._btn_ctx_clear)
@@ -168,12 +203,7 @@ class WatermarkPanel(QWidget):
         self._ctx_card.setVisible(False)
         root.addWidget(self._ctx_card)
 
-        self._idle_hint = QLabel("👆 直接点击画布文字/图标可选中拖拽，自动对齐联动（Shift 多选）")
-        self._idle_hint.setObjectName("infoPill")
-        self._idle_hint.setWordWrap(True)
-        root.addWidget(self._idle_hint)
-
-        # 3. Focused Contextual Inspector Body (shows ONLY the active component's editable controls)
+        # 3. Focused Contextual Inspector Body
         self._stack = QStackedWidget()
         self._stack.addWidget(self._build_brand_page())
         self._stack.addWidget(self._build_exif_page())
@@ -182,10 +212,10 @@ class WatermarkPanel(QWidget):
         self._stack.addWidget(self._build_multi_select_page())
         root.addWidget(self._stack, 1)
 
-        # Compact collapsible footer for rarely changed stack order (only relevant when >=2 native layers active)
+        # Compact footer for stack order (shown ONLY when >=2 native layers are active)
         self._order_card = QWidget()
         order_row = QHBoxLayout(self._order_card)
-        order_row.setContentsMargins(4, 2, 4, 0)
+        order_row.setContentsMargins(6, 2, 6, 0)
         order_row.setSpacing(6)
         lbl_order = QLabel("同位堆叠")
         lbl_order.setObjectName("mutedLabel")
@@ -201,12 +231,33 @@ class WatermarkPanel(QWidget):
         self._set_active_page(_PAGE_BRAND)
         self.sync_from_config(config)
 
-    def _make_seg_btn(self, text: str, page_idx: int, native_id: str) -> QPushButton:
+    def _make_layer_pill(
+        self,
+        text: str,
+        page_idx: int,
+        native_id: str,
+        checkbox: QCheckBox | None,
+    ) -> QFrame:
+        pill = QFrame()
+        pill.setObjectName("layerPill")
+        lay = QHBoxLayout(pill)
+        lay.setContentsMargins(6 if checkbox is not None else 4, 3, 4, 3)
+        lay.setSpacing(3)
+        if checkbox is not None:
+            checkbox.setStyleSheet("QCheckBox { spacing: 0px; padding: 0px; }")
+            lay.addWidget(checkbox)
         btn = QPushButton(text)
-        btn.setCheckable(True)
-        btn.setObjectName("compactButton")
+        btn.setFlat(True)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setStyleSheet(
+            "QPushButton { border:none; background:transparent; padding:3px 2px; font-size:11px; color:#D4D4DF; }"
+            "QPushButton:hover { color:#F5D9A6; }"
+        )
         btn.clicked.connect(lambda: self._on_seg_clicked(page_idx, native_id))
-        return btn
+        lay.addWidget(btn, 1)
+        self._seg_pills[page_idx] = pill
+        self._seg_labels[page_idx] = btn
+        return pill
 
     def _on_seg_clicked(self, page_idx: int, native_id: str) -> None:
         self._set_active_page(page_idx)
@@ -220,19 +271,35 @@ class WatermarkPanel(QWidget):
                 el_id = str(els[idx].get("id") or f"el_{idx}")
                 self.component_focus_requested.emit(f"ai:{el_id}")
 
+    def _refresh_theme_pill_label(self) -> None:
+        btn = self._seg_labels.get(_PAGE_THEME)
+        if btn is None:
+            return
+        st = self._cfg.theme.style or "none"
+        if st == "ai_custom":
+            btn.setText("✨ AI")
+        elif st != "none":
+            btn.setText("✦ 特色")
+        else:
+            btn.setText("特色/AI")
+
     def _set_active_page(self, page_idx: int) -> None:
         self._active_page = page_idx
         self._stack.setCurrentIndex(page_idx)
-        for pid, btn in self._seg_buttons.items():
+        for pid, pill in self._seg_pills.items():
             active = pid == page_idx
-            btn.blockSignals(True)
-            btn.setChecked(active)
-            btn.setStyleSheet(
-                "QPushButton { background-color:#2E261A; border:1px solid #C89A54; color:#F5D9A6; font-weight:600; }"
+            pill.setStyleSheet(
+                "QFrame#layerPill { background-color:#2E261A; border:1px solid #C89A54; border-radius:6px; }"
                 if active
-                else ""
+                else "QFrame#layerPill { background-color:#202028; border:1px solid #2E2E3A; border-radius:6px; }"
             )
-            btn.blockSignals(False)
+            lbl_btn = self._seg_labels[pid]
+            lbl_btn.setStyleSheet(
+                "QPushButton { border:none; background:transparent; padding:3px 2px; font-size:11px; color:#F5D9A6; font-weight:600; }"
+                if active
+                else "QPushButton { border:none; background:transparent; padding:3px 2px; font-size:11px; color:#C6C6D2; }"
+                "QPushButton:hover { color:#F5D9A6; }"
+            )
         self._update_order_visibility()
 
     def _update_order_visibility(self) -> None:
@@ -249,26 +316,24 @@ class WatermarkPanel(QWidget):
 
         if not selected_ids:
             self._ctx_card.setVisible(False)
-            self._idle_hint.setVisible(True)
             if self._active_page == _PAGE_MULTI:
                 self._set_active_page(_PAGE_THEME if self._cfg.theme.style != "none" else _PAGE_BRAND)
             return
 
-        self._idle_hint.setVisible(False)
         self._ctx_card.setVisible(True)
 
         if len(selected_ids) > 1:
             names = [labels.get(eid, eid) for eid in selected_ids]
             self._lbl_ctx_title.setText(f"✦ 已联动选中 {len(selected_ids)} 个组件")
             self._lbl_multi_summary.setText(
-                "已选中组件：\n• " + "\n• ".join(names) + "\n\n可直接拖动任意选中项同步移动，或点击上方对齐按钮一键互相对齐。"
+                "已选中组件：\n• " + "\n• ".join(names) + "\n\n拖动任意选中项可同步移动，或点击上方对齐按钮互相对齐。"
             )
             self._set_active_page(_PAGE_MULTI)
             return
 
         eid = selected_ids[0]
         pretty = labels.get(eid, eid)
-        self._lbl_ctx_title.setText(f"✦ 正在编辑：{pretty}")
+        self._lbl_ctx_title.setText(f"✦ {pretty}")
 
         if eid == "native:brand":
             self._set_active_page(_PAGE_BRAND)
@@ -302,32 +367,32 @@ class WatermarkPanel(QWidget):
                 self._syncing = False
 
     def sync_positions_only(self, cfg: AppConfig) -> None:
-        """Ultra-fast slider sync during live canvas dragging without rebuilding combos."""
+        """Ultra-fast coordinate readout sync during live canvas dragging without rebuilding combos."""
         self._cfg = cfg
         was_sync = self._syncing
         self._syncing = True
-        self._sl_brand_ox.set_value(cfg.brand.offset_x_pct)
-        self._sl_brand_oy.set_value(cfg.brand.offset_y_pct)
-        self._sl_exif_ox.set_value(cfg.exif.offset_x_pct)
-        self._sl_exif_oy.set_value(cfg.exif.offset_y_pct)
-        self._sl_sig_ox.set_value(cfg.signature.offset_x_pct)
-        self._sl_sig_oy.set_value(cfg.signature.offset_y_pct)
+        self._sp_brand_ox.setValue(cfg.brand.offset_x_pct)
+        self._sp_brand_oy.setValue(cfg.brand.offset_y_pct)
+        self._sp_exif_ox.setValue(cfg.exif.offset_x_pct)
+        self._sp_exif_oy.setValue(cfg.exif.offset_y_pct)
+        self._sp_sig_ox.setValue(cfg.signature.offset_x_pct)
+        self._sp_sig_oy.setValue(cfg.signature.offset_y_pct)
         if cfg.theme.style == "ai_custom" and isinstance(cfg.theme.ai_blueprint, dict):
             els = cfg.theme.ai_blueprint.get("elements", [])
             idx = self._cb_ai_el.currentIndex()
             if 0 <= idx < len(els):
                 el = els[idx]
                 if el.get("type") not in ("sprockets", "corner_brackets", "line"):
-                    self._sl_ai_el_x.set_value(float(el.get("x_pct", 50.0)))
-                    self._sl_ai_el_y.set_value(float(el.get("y_pct", 50.0)))
+                    self._sp_ai_el_x.setValue(float(el.get("x_pct", 50.0)))
+                    self._sp_ai_el_y.setValue(float(el.get("y_pct", 50.0)))
         self._syncing = was_sync
 
     # ---------------- Brand Page ----------------
     def _build_brand_page(self) -> QWidget:
         w = QWidget()
         form = QFormLayout(w)
-        form.setContentsMargins(6, 6, 6, 6)
-        form.setSpacing(9)
+        form.setContentsMargins(6, 4, 6, 4)
+        form.setSpacing(8)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
 
         style_row = QHBoxLayout()
@@ -342,6 +407,7 @@ class WatermarkPanel(QWidget):
         form.addRow("样式", style_row)
 
         logo_row = QHBoxLayout()
+        logo_row.setContentsMargins(0, 0, 0, 0)
         logo_row.setSpacing(6)
         self._cb_brand_logo = QComboBox()
         self._cb_brand_logo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -357,7 +423,6 @@ class WatermarkPanel(QWidget):
         logo_row.addWidget(btn_import_logo)
         self._lbl_brand_logo_row = QLabel("图标")
         self._brand_logo_wrap = QWidget()
-        logo_row.setContentsMargins(0, 0, 0, 0)
         self._brand_logo_wrap.setLayout(logo_row)
         form.addRow(self._lbl_brand_logo_row, self._brand_logo_wrap)
 
@@ -391,28 +456,24 @@ class WatermarkPanel(QWidget):
         form.addRow(self._lbl_brand_font, self._cb_brand_font)
 
         self._ed_brand_manual = QLineEdit()
-        self._ed_brand_manual.setPlaceholderText("留空自动读 EXIF，或手动填入 (如 Leica)")
+        self._ed_brand_manual.setPlaceholderText("留空自动读 EXIF，或手动填入")
         self._ed_brand_manual.textChanged.connect(self._on_brand_changed)
         form.addRow("手动品牌", self._ed_brand_manual)
 
-        self._sl_brand_ox = AcrSlider(-100.0, 100.0, 0.0, decimals=1, step=0.2, suffix="%")
-        self._sl_brand_oy = AcrSlider(-100.0, 100.0, 0.0, decimals=1, step=0.2, suffix="%")
-        self._sl_brand_ox.value_changed.connect(self._on_brand_changed)
-        self._sl_brand_oy.value_changed.connect(self._on_brand_changed)
-        form.addRow("X 偏移", self._sl_brand_ox)
-        form.addRow("Y 偏移", self._sl_brand_oy)
+        xy_wrap, self._sp_brand_ox, self._sp_brand_oy = _make_xy_pair(-100.0, 100.0, 0.5, self._on_brand_changed)
+        form.addRow("偏移", xy_wrap)
         return w
 
     # ---------------- EXIF Page ----------------
     def _build_exif_page(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(9)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(8)
 
         fields_box = QGridLayout()
         fields_box.setHorizontalSpacing(10)
-        fields_box.setVerticalSpacing(5)
+        fields_box.setVerticalSpacing(4)
         self._chk_model = QCheckBox("机型")
         self._chk_lens = QCheckBox("镜头")
         self._chk_focal = QCheckBox("焦距")
@@ -462,46 +523,60 @@ class WatermarkPanel(QWidget):
         self._sl_exif_op.value_changed.connect(self._on_exif_changed)
         form.addRow("透明", self._sl_exif_op)
 
+        self._anc_exif = AnchorSelector("frame_bottom_center")
+        self._anc_exif.anchor_changed.connect(self._on_exif_changed)
+        form.addRow("区域", self._anc_exif)
+
+        xy_wrap, self._sp_exif_ox, self._sp_exif_oy = _make_xy_pair(-100.0, 100.0, 0.5, self._on_exif_changed)
+        form.addRow("偏移", xy_wrap)
+        lay.addLayout(form)
+
+        # Collapsible secondary EXIF options (keeps everyday EXIF page scannable without scrolling)
+        self._btn_exif_more = QPushButton("▸ 排版与覆盖文案")
+        self._btn_exif_more.setObjectName("subtleButton")
+        self._btn_exif_more.setCheckable(True)
+        self._btn_exif_more.toggled.connect(self._on_exif_more_toggle)
+        lay.addWidget(self._btn_exif_more)
+
+        self._exif_more_box = QWidget()
+        mf = QFormLayout(self._exif_more_box)
+        mf.setContentsMargins(0, 2, 0, 0)
+        mf.setSpacing(8)
+
         self._sl_exif_ls = AcrSlider(95.0, 150.0, 110.0, decimals=0, step=1.0, suffix="%")
         self._sl_exif_ls.value_changed.connect(self._on_exif_changed)
-        form.addRow("字距", self._sl_exif_ls)
+        mf.addRow("字距", self._sl_exif_ls)
 
         self._cb_exif_sep = QComboBox()
         for label, sep in SEPARATOR_OPTIONS:
             self._cb_exif_sep.addItem(label, sep)
         self._cb_exif_sep.currentIndexChanged.connect(self._on_exif_changed)
-        form.addRow("间隔", self._cb_exif_sep)
-
-        self._anc_exif = AnchorSelector("frame_bottom_center")
-        self._anc_exif.anchor_changed.connect(self._on_exif_changed)
-        form.addRow("区域", self._anc_exif)
+        mf.addRow("间隔", self._cb_exif_sep)
 
         self._ed_exif_photo_override = QLineEdit()
         self._ed_exif_photo_override.setPlaceholderText("仅覆盖当前照片参数文字")
         self._ed_exif_photo_override.textChanged.connect(self._on_photo_exif_override_changed)
-        form.addRow("单图覆盖", self._ed_exif_photo_override)
+        mf.addRow("单图覆盖", self._ed_exif_photo_override)
 
         self._ed_exif_fallback = QLineEdit()
         self._ed_exif_fallback.setPlaceholderText("无 EXIF 时显示的兜底文字")
         self._ed_exif_fallback.textChanged.connect(self._on_exif_changed)
-        form.addRow("无EXIF兜底", self._ed_exif_fallback)
+        mf.addRow("无EXIF兜底", self._ed_exif_fallback)
 
-        self._sl_exif_ox = AcrSlider(-100.0, 100.0, 0.0, decimals=1, step=0.2, suffix="%")
-        self._sl_exif_oy = AcrSlider(-100.0, 100.0, 0.0, decimals=1, step=0.2, suffix="%")
-        self._sl_exif_ox.value_changed.connect(self._on_exif_changed)
-        self._sl_exif_oy.value_changed.connect(self._on_exif_changed)
-        form.addRow("X 偏移", self._sl_exif_ox)
-        form.addRow("Y 偏移", self._sl_exif_oy)
-
-        lay.addLayout(form)
+        self._exif_more_box.setVisible(False)
+        lay.addWidget(self._exif_more_box)
         return w
+
+    def _on_exif_more_toggle(self, checked: bool) -> None:
+        self._exif_more_box.setVisible(checked)
+        self._btn_exif_more.setText("▾ 排版与覆盖文案" if checked else "▸ 排版与覆盖文案")
 
     # ---------------- Signature Page ----------------
     def _build_signature_page(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(9)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(8)
 
         mode_row = QHBoxLayout()
         mode_row.setSpacing(10)
@@ -580,12 +655,8 @@ class WatermarkPanel(QWidget):
         self._anc_sig.anchor_changed.connect(self._on_sig_changed)
         common.addRow("区域", self._anc_sig)
 
-        self._sl_sig_ox = AcrSlider(-100.0, 100.0, 0.0, decimals=1, step=0.2, suffix="%")
-        self._sl_sig_oy = AcrSlider(-100.0, 100.0, 0.0, decimals=1, step=0.2, suffix="%")
-        self._sl_sig_ox.value_changed.connect(self._on_sig_changed)
-        self._sl_sig_oy.value_changed.connect(self._on_sig_changed)
-        common.addRow("X 偏移", self._sl_sig_ox)
-        common.addRow("Y 偏移", self._sl_sig_oy)
+        xy_wrap, self._sp_sig_ox, self._sp_sig_oy = _make_xy_pair(-100.0, 100.0, 0.5, self._on_sig_changed)
+        common.addRow("偏移", xy_wrap)
         lay.addLayout(common)
         return w
 
@@ -593,22 +664,38 @@ class WatermarkPanel(QWidget):
     def _build_theme_page(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(9)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(8)
 
-        top_form = QFormLayout()
-        top_form.setSpacing(8)
-        self._cb_theme_style = QComboBox()
-        for label, key in THEME_STYLE_OPTIONS:
-            self._cb_theme_style.addItem(label, key)
-        self._cb_theme_style.currentIndexChanged.connect(self._on_theme_style_selected)
-        top_form.addRow("主题样式", self._cb_theme_style)
-        lay.addLayout(top_form)
+        # Empty state when style == "none" (no duplicate theme combo — presets bar already switches themes cleanly!)
+        self._theme_empty_box = QWidget()
+        empty_lay = QVBoxLayout(self._theme_empty_box)
+        empty_lay.setContentsMargins(0, 6, 0, 4)
+        empty_lay.setSpacing(10)
+        empty_hint = QLabel("在顶部「预设」一键切换 13 套特色画框主题，或使用 AI 复刻专属水印。")
+        empty_hint.setObjectName("infoPill")
+        empty_hint.setWordWrap(True)
+        btn_open_ai_empty = QPushButton("✨ 打开 AI 复刻水印")
+        btn_open_ai_empty.setObjectName("compactButton")
+        btn_open_ai_empty.clicked.connect(self.open_ai_studio_requested.emit)
+        empty_lay.addWidget(empty_hint)
+        empty_lay.addWidget(btn_open_ai_empty)
+        lay.addWidget(self._theme_empty_box)
 
-        self._theme_hint = QLabel("在上方「预设」一键切换特色主题，或点击顶部「✨ AI 复刻水印」自定义专属水印。")
-        self._theme_hint.setObjectName("infoPill")
-        self._theme_hint.setWordWrap(True)
-        lay.addWidget(self._theme_hint)
+        # Built-in theme active header (compact status + disable button)
+        self._theme_active_hdr = QWidget()
+        th_hdr = QHBoxLayout(self._theme_active_hdr)
+        th_hdr.setContentsMargins(0, 0, 0, 2)
+        th_hdr.setSpacing(6)
+        self._lbl_theme_name = QLabel("✦ 特色主题")
+        self._lbl_theme_name.setStyleSheet("color:#E2C088; font-weight:600; font-size:12px;")
+        btn_disable_theme = QPushButton("关闭")
+        btn_disable_theme.setObjectName("subtleButton")
+        btn_disable_theme.setToolTip("关闭当前特色主题，回归自由水印组合")
+        btn_disable_theme.clicked.connect(self._on_disable_theme)
+        th_hdr.addWidget(self._lbl_theme_name, 1)
+        th_hdr.addWidget(btn_disable_theme)
+        lay.addWidget(self._theme_active_hdr)
 
         self._film_chips_box = QWidget()
         fc_grid = QGridLayout(self._film_chips_box)
@@ -662,25 +749,28 @@ class WatermarkPanel(QWidget):
         tf.addRow(self._chk_theme_quartz_in)
         lay.addWidget(self._theme_fields_box)
 
-        # Focused AI Blueprint Component Editor (Selected Element FIRST, global settings collapsible!)
+        # Focused AI Blueprint Component Editor
         self._ai_custom_box = QWidget()
         ai_lay = QVBoxLayout(self._ai_custom_box)
-        ai_lay.setContentsMargins(0, 2, 0, 0)
+        ai_lay.setContentsMargins(0, 0, 0, 0)
         ai_lay.setSpacing(8)
 
-        # Compact single-row AI header (removes redundant duplicate banner)
         ai_hdr = QHBoxLayout()
-        ai_hdr.setSpacing(6)
+        ai_hdr.setSpacing(5)
         self._lbl_ai_bp_name = QLabel("✨ AI 蓝图")
         self._lbl_ai_bp_name.setStyleSheet("color:#E2C088; font-weight:600; font-size:12px;")
-        btn_ai_open = QPushButton("✨ AI 对话微调")
+        btn_ai_open = QPushButton("✨ AI 微调")
         btn_ai_open.setObjectName("compactButton")
         btn_ai_open.clicked.connect(self.open_ai_studio_requested.emit)
+        btn_ai_close = QPushButton("关闭")
+        btn_ai_close.setObjectName("subtleButton")
+        btn_ai_close.setToolTip("关闭当前 AI 水印")
+        btn_ai_close.clicked.connect(self._on_disable_theme)
         ai_hdr.addWidget(self._lbl_ai_bp_name, 1)
         ai_hdr.addWidget(btn_ai_open)
+        ai_hdr.addWidget(btn_ai_close)
         ai_lay.addLayout(ai_hdr)
 
-        # Active element picker (automatically synced when clicking any element on canvas!)
         el_sel_row = QHBoxLayout()
         el_sel_row.setSpacing(5)
         self._cb_ai_el = QComboBox()
@@ -707,12 +797,15 @@ class WatermarkPanel(QWidget):
 
         self._lbl_ai_el_text = QLabel("文案")
         self._ed_ai_el_text = QLineEdit()
-        self._ed_ai_el_text.setToolTip("支持动态占位符：{{model}} {{brand}} {{lens}} {{focal}} {{aperture}} {{shutter}} {{iso}} {{date}} {{exif}} {{signature}}")
+        self._ed_ai_el_text.setToolTip(
+            "支持动态占位符：{{model}} {{brand}} {{lens}} {{focal}} {{aperture}} {{shutter}} {{iso}} {{date}} {{exif}} {{signature}}"
+        )
         self._ed_ai_el_text.textChanged.connect(self._on_ai_element_edited)
         ef.addRow(self._lbl_ai_el_text, self._ed_ai_el_text)
 
         self._lbl_ai_el_font = QLabel("字体")
         font_sub = QHBoxLayout()
+        font_sub.setContentsMargins(0, 0, 0, 0)
         font_sub.setSpacing(6)
         self._cb_ai_el_font = QComboBox()
         for fkey in VALID_FONT_STYLES:
@@ -726,7 +819,6 @@ class WatermarkPanel(QWidget):
         font_sub.addWidget(self._chk_ai_el_bold)
         font_sub.addWidget(self._chk_ai_el_shadow)
         self._ai_el_font_wrap = QWidget()
-        font_sub.setContentsMargins(0, 0, 0, 0)
         self._ai_el_font_wrap.setLayout(font_sub)
         ef.addRow(self._lbl_ai_el_font, self._ai_el_font_wrap)
 
@@ -744,34 +836,34 @@ class WatermarkPanel(QWidget):
         self._sl_ai_el_op.value_changed.connect(self._on_ai_element_edited)
         ef.addRow("透明", self._sl_ai_el_op)
 
-        self._lbl_ai_el_align = QLabel("对齐")
+        # Region + Alignment paired compactly on one row
+        loc_wrap = QWidget()
+        loc_row = QHBoxLayout(loc_wrap)
+        loc_row.setContentsMargins(0, 0, 0, 0)
+        loc_row.setSpacing(6)
+        self._cb_ai_el_region = QComboBox()
+        for rkey in VALID_REGIONS:
+            self._cb_ai_el_region.addItem(REGION_LABELS.get(rkey, rkey), rkey)
+        self._cb_ai_el_region.currentIndexChanged.connect(self._on_ai_element_edited)
         self._cb_ai_el_align = QComboBox()
         self._cb_ai_el_align.addItem("左对齐", "left")
         self._cb_ai_el_align.addItem("居中", "center")
         self._cb_ai_el_align.addItem("右对齐", "right")
         self._cb_ai_el_align.currentIndexChanged.connect(self._on_ai_element_edited)
-        ef.addRow(self._lbl_ai_el_align, self._cb_ai_el_align)
+        loc_row.addWidget(self._cb_ai_el_region, 1)
+        loc_row.addWidget(self._cb_ai_el_align)
+        ef.addRow("区域", loc_wrap)
 
-        self._cb_ai_el_region = QComboBox()
-        for rkey in VALID_REGIONS:
-            self._cb_ai_el_region.addItem(REGION_LABELS.get(rkey, rkey), rkey)
-        self._cb_ai_el_region.currentIndexChanged.connect(self._on_ai_element_edited)
-        ef.addRow("区域", self._cb_ai_el_region)
-
-        self._lbl_ai_el_x = QLabel("X 位置")
-        self._sl_ai_el_x = AcrSlider(-20.0, 120.0, 50.0, decimals=1, step=0.5, suffix="%")
-        self._sl_ai_el_x.value_changed.connect(self._on_ai_element_edited)
-        ef.addRow(self._lbl_ai_el_x, self._sl_ai_el_x)
-
-        self._lbl_ai_el_y = QLabel("Y 位置")
-        self._sl_ai_el_y = AcrSlider(-20.0, 120.0, 50.0, decimals=1, step=0.5, suffix="%")
-        self._sl_ai_el_y.value_changed.connect(self._on_ai_element_edited)
-        ef.addRow(self._lbl_ai_el_y, self._sl_ai_el_y)
+        self._lbl_ai_el_xy = QLabel("位置")
+        self._ai_el_xy_wrap, self._sp_ai_el_x, self._sp_ai_el_y = _make_xy_pair(
+            -20.0, 120.0, 0.5, self._on_ai_element_edited
+        )
+        ef.addRow(self._lbl_ai_el_xy, self._ai_el_xy_wrap)
 
         ai_lay.addWidget(self._ai_el_form_box)
 
-        # Collapsible global blueprint controls (keeps per-element editing uncluttered!)
-        self._btn_ai_global_toggle = QPushButton("▸ 整体缩放与边框装饰（展开）")
+        # Collapsible global blueprint controls (clean: scale, opacity, X/Y offset — removed dead border_decoration!)
+        self._btn_ai_global_toggle = QPushButton("▸ 整体微调")
         self._btn_ai_global_toggle.setObjectName("subtleButton")
         self._btn_ai_global_toggle.setCheckable(True)
         self._btn_ai_global_toggle.toggled.connect(self._on_ai_global_toggle)
@@ -789,20 +881,9 @@ class WatermarkPanel(QWidget):
         self._sl_ai_op.value_changed.connect(self._on_ai_global_changed)
         ai_global.addRow("整体透明", self._sl_ai_op)
 
-        self._sl_ai_ox = AcrSlider(-30.0, 30.0, 0.0, decimals=1, step=0.2, suffix="%")
-        self._sl_ai_oy = AcrSlider(-30.0, 30.0, 0.0, decimals=1, step=0.2, suffix="%")
-        self._sl_ai_ox.value_changed.connect(self._on_ai_global_changed)
-        self._sl_ai_oy.value_changed.connect(self._on_ai_global_changed)
-        ai_global.addRow("整体 X 移", self._sl_ai_ox)
-        ai_global.addRow("整体 Y 移", self._sl_ai_oy)
+        g_xy_wrap, self._sp_ai_ox, self._sp_ai_oy = _make_xy_pair(-30.0, 30.0, 0.5, self._on_ai_global_changed)
+        ai_global.addRow("整体偏移", g_xy_wrap)
 
-        self._cb_ai_deco = QComboBox()
-        self._cb_ai_deco.addItem("无装饰边框", "none")
-        self._cb_ai_deco.addItem("中式双细线", "double_line")
-        self._cb_ai_deco.addItem("邮票锯齿边", "postage_stamp")
-        self._cb_ai_deco.addItem("登机牌票根", "ticket_card")
-        self._cb_ai_deco.currentIndexChanged.connect(self._on_ai_global_changed)
-        ai_global.addRow("边框装饰", self._cb_ai_deco)
         self._ai_global_box.setVisible(False)
         ai_lay.addWidget(self._ai_global_box)
 
@@ -825,12 +906,22 @@ class WatermarkPanel(QWidget):
 
     def _on_ai_global_toggle(self, checked: bool) -> None:
         self._ai_global_box.setVisible(checked)
-        self._btn_ai_global_toggle.setText("▾ 整体缩放与边框装饰（收起）" if checked else "▸ 整体缩放与边框装饰（展开）")
+        self._btn_ai_global_toggle.setText("▾ 整体微调" if checked else "▸ 整体微调")
+
+    def _on_disable_theme(self) -> None:
+        if self._syncing:
+            return
+        self._cfg.theme.style = "none"
+        self._refresh_theme_pill_label()
+        self._refresh_theme_field_labels("none")
+        self.component_focus_requested.emit("")
+        self.config_changed.emit()
 
     def _refresh_theme_field_labels(self, style: str) -> None:
         is_ai = style == "ai_custom"
         active = style != "none" and not is_ai
-        self._theme_hint.setVisible(style == "none")
+        self._theme_empty_box.setVisible(style == "none")
+        self._theme_active_hdr.setVisible(active)
         self._theme_fields_box.setVisible(active)
         self._ai_custom_box.setVisible(is_ai)
         self._film_chips_box.setVisible(style == "film35mm")
@@ -839,6 +930,8 @@ class WatermarkPanel(QWidget):
             return
         if not active:
             return
+
+        self._lbl_theme_name.setText(f"✦ {_THEME_STYLE_LABELS.get(style, style)}")
 
         show_title = True
         show_sub = True
@@ -955,49 +1048,10 @@ class WatermarkPanel(QWidget):
     def _apply_film_stock(self, stock: str) -> None:
         self._ed_theme_title.setText(stock)
 
-    def _on_theme_style_selected(self) -> None:
-        if self._syncing:
-            return
-        style = self._cb_theme_style.currentData() or "none"
-        th = self._cfg.theme
-        prev_style = th.style
-        th.style = style
-        defaults = {
-            "natgeo": ("NATIONAL GEOGRAPHIC", "CHINA · 2026", "", "#111111"),
-            "film35mm": ("KODAK PORTRA 400", "5052  EM 400", "24A", "#E79C3A"),
-            "cinema": ("山海与微风之间，时间慢了下来。", "BETWEEN MOUNTAINS AND BREEZE, TIME STANDS STILL.", "00:14:28:12", "#F3E8C8"),
-            "museum": ("光影纪事 · 静谧时刻", "", "NO. 024", "#9A855B"),
-            "quartz": ("", "", "", "#FF4A1C"),
-            "viewfinder": ("[ RAW 14-BIT ]  ·  AF-S", "", "", "#D4A359"),
-            "pantone": ("COLOR PALETTE", "", "", "#1B1B1B"),
-            "chinese_scroll": ("雪岭映碧湖", "丙午冬月  晚来榕摄", "晚来榕印", "#B62B23"),
-            "music_player": ("山海与微风的黄昏", "LIN JIAN WAN LAI RONG", "01:24 / 03:48", "#E85A6A"),
-            "postage_stamp": ("CHINA POST   ·   YUNNAN", "山河纪事", "80 FEN", "#8C3A2B"),
-            "boarding_pass": ("PEK  ✈  LJG", "BOARDING PASS  ·  PHOTOGRAPHY LOG", "FC · 2026 · 1229 · 024A", "#1B1D22"),
-            "newspaper": ("THE DAILY CHRONICLE", "GOLDEN HOUR OVER THE ALPINE PEAK", "VOL. XXVI  ·  NO. 363", "#1D1B18"),
-            "magazine": ("KINFOLK", "The Quiet Light of Alpine Winters", "ISSUE 09   /   WINTER 2026", "#141414"),
-        }
-        if style != prev_style:
-            # Drop legacy un-namespaced slot offsets so switching themes never inherits another theme's drag offset
-            if isinstance(th.item_offsets, dict):
-                th.item_offsets = {k: v for k, v in th.item_offsets.items() if ":" in str(k)}
-        if style != prev_style and style in defaults:
-            d_title, d_sub, d_num, d_col = defaults[style]
-            self._syncing = True
-            th.title, th.subtitle, th.frame_number, th.accent_color = d_title, d_sub, d_num, d_col
-            self._ed_theme_title.setText(d_title)
-            self._ed_theme_sub.setText(d_sub)
-            self._ed_theme_num.setText(d_num)
-            self._col_theme_accent.set_color(d_col, emit_signal=False)
-            self._syncing = False
-        self._refresh_theme_field_labels(style)
-        self.config_changed.emit()
-
     def _on_theme_changed(self, *_args) -> None:
         if self._syncing:
             return
         th = self._cfg.theme
-        th.style = self._cb_theme_style.currentData() or "none"
         th.title = self._ed_theme_title.text()
         th.subtitle = self._ed_theme_sub.text()
         th.frame_number = self._ed_theme_num.text()
@@ -1021,10 +1075,8 @@ class WatermarkPanel(QWidget):
         self._lbl_ai_bp_name.setText(f"✨ {bp.get('name', 'AI 创意水印')}")
         self._sl_ai_scale.set_value(float(bp.get("scale", 1.0)) * 100.0)
         self._sl_ai_op.set_value(float(self._cfg.theme.opacity) * 100.0)
-        self._sl_ai_ox.set_value(float(bp.get("offset_x_pct", 0.0)))
-        self._sl_ai_oy.set_value(float(bp.get("offset_y_pct", 0.0)))
-        d_idx = self._cb_ai_deco.findData(bp.get("border_decoration", "none"))
-        self._cb_ai_deco.setCurrentIndex(max(0, d_idx))
+        self._sp_ai_ox.setValue(float(bp.get("offset_x_pct", 0.0)))
+        self._sp_ai_oy.setValue(float(bp.get("offset_y_pct", 0.0)))
 
         prev_idx = self._cb_ai_el.currentIndex()
         self._cb_ai_el.clear()
@@ -1068,7 +1120,6 @@ class WatermarkPanel(QWidget):
             self._chk_ai_el_shadow.setChecked(bool(el.get("shadow", False)))
 
         has_align = et in ("text", "brand_logo", "signature_image", "palette")
-        self._lbl_ai_el_align.setVisible(has_align)
         self._cb_ai_el_align.setVisible(has_align)
         if has_align:
             a_idx = self._cb_ai_el_align.findData(el.get("align", "center"))
@@ -1091,9 +1142,18 @@ class WatermarkPanel(QWidget):
                 self._lbl_ai_el_size.setText("字号/尺寸")
                 self._sl_ai_el_size.set_value(float(el.get("size_pct", 2.2)))
 
-        has_col = et in ("text", "line", "brand_logo", "signature_image", "barcode", "sprockets", "corner_brackets", "seal", "rect", "circle") or (
-            et == "svg" and bool(el.get("color"))
-        )
+        has_col = et in (
+            "text",
+            "line",
+            "brand_logo",
+            "signature_image",
+            "barcode",
+            "sprockets",
+            "corner_brackets",
+            "seal",
+            "rect",
+            "circle",
+        ) or (et == "svg" and bool(el.get("color")))
         self._lbl_ai_el_color.setVisible(has_col)
         self._col_ai_el.setVisible(has_col)
         if has_col:
@@ -1103,22 +1163,19 @@ class WatermarkPanel(QWidget):
         self._sl_ai_el_op.set_value(float(el.get("opacity", 1.0)) * 100.0)
 
         has_xy = et not in ("sprockets", "corner_brackets", "line")
-        self._lbl_ai_el_x.setVisible(has_xy)
-        self._sl_ai_el_x.setVisible(has_xy)
-        self._lbl_ai_el_y.setVisible(has_xy)
-        self._sl_ai_el_y.setVisible(has_xy)
+        self._lbl_ai_el_xy.setVisible(has_xy)
+        self._ai_el_xy_wrap.setVisible(has_xy)
         if has_xy:
-            self._sl_ai_el_x.set_value(float(el.get("x_pct", 50.0)))
-            self._sl_ai_el_y.set_value(float(el.get("y_pct", 50.0)))
+            self._sp_ai_el_x.setValue(float(el.get("x_pct", 50.0)))
+            self._sp_ai_el_y.setValue(float(el.get("y_pct", 50.0)))
 
     def _on_ai_global_changed(self, *_args) -> None:
         if self._syncing:
             return
         bp = self._ensure_ai_blueprint()
         bp["scale"] = self._sl_ai_scale.value() / 100.0
-        bp["offset_x_pct"] = self._sl_ai_ox.value()
-        bp["offset_y_pct"] = self._sl_ai_oy.value()
-        bp["border_decoration"] = self._cb_ai_deco.currentData() or "none"
+        bp["offset_x_pct"] = self._sp_ai_ox.value()
+        bp["offset_y_pct"] = self._sp_ai_oy.value()
         self._cfg.theme.opacity = self._sl_ai_op.value() / 100.0
         self.config_changed.emit()
 
@@ -1181,8 +1238,8 @@ class WatermarkPanel(QWidget):
             el["color"] = self._col_ai_el.color()
         el["opacity"] = self._sl_ai_el_op.value() / 100.0
         if et not in ("sprockets", "corner_brackets", "line"):
-            el["x_pct"] = self._sl_ai_el_x.value()
-            el["y_pct"] = self._sl_ai_el_y.value()
+            el["x_pct"] = self._sp_ai_el_x.value()
+            el["y_pct"] = self._sp_ai_el_y.value()
         self.config_changed.emit()
 
     def _on_ai_element_deleted(self) -> None:
@@ -1269,8 +1326,8 @@ class WatermarkPanel(QWidget):
         self._sl_brand_scale.set_value(cfg.brand.scale_pct)
         self._col_brand.set_color(cfg.brand.color, emit_signal=False)
         self._sl_brand_op.set_value(cfg.brand.opacity * 100.0)
-        self._sl_brand_ox.set_value(cfg.brand.offset_x_pct)
-        self._sl_brand_oy.set_value(cfg.brand.offset_y_pct)
+        self._sp_brand_ox.setValue(cfg.brand.offset_x_pct)
+        self._sp_brand_oy.setValue(cfg.brand.offset_y_pct)
         b_font = cfg.brand.font_family or self._fm.get_default_exif_font()
         idx = self._cb_brand_font.findData(b_font)
         if idx >= 0:
@@ -1298,8 +1355,8 @@ class WatermarkPanel(QWidget):
         self._sl_exif_ls.set_value(getattr(cfg.exif, "letter_spacing_pct", 110.0))
         self._col_exif.set_color(cfg.exif.color, emit_signal=False)
         self._sl_exif_op.set_value(cfg.exif.opacity * 100.0)
-        self._sl_exif_ox.set_value(cfg.exif.offset_x_pct)
-        self._sl_exif_oy.set_value(cfg.exif.offset_y_pct)
+        self._sp_exif_ox.setValue(cfg.exif.offset_x_pct)
+        self._sp_exif_oy.setValue(cfg.exif.offset_y_pct)
         self._ed_exif_fallback.setText(cfg.exif.manual_fallback_text)
 
         # Signature
@@ -1318,13 +1375,11 @@ class WatermarkPanel(QWidget):
         self._sl_sig_scale.set_value(cfg.signature.scale_pct)
         self._col_sig.set_color(cfg.signature.color, emit_signal=False)
         self._sl_sig_op.set_value(cfg.signature.opacity * 100.0)
-        self._sl_sig_ox.set_value(cfg.signature.offset_x_pct)
-        self._sl_sig_oy.set_value(cfg.signature.offset_y_pct)
+        self._sp_sig_ox.setValue(cfg.signature.offset_x_pct)
+        self._sp_sig_oy.setValue(cfg.signature.offset_y_pct)
 
         # Theme Watermark
         th = cfg.theme
-        th_idx = self._cb_theme_style.findData(th.style or "none")
-        self._cb_theme_style.setCurrentIndex(max(0, th_idx))
         self._ed_theme_title.setText(th.title)
         self._ed_theme_sub.setText(th.subtitle)
         self._ed_theme_num.setText(th.frame_number)
@@ -1348,6 +1403,7 @@ class WatermarkPanel(QWidget):
         self._chk_theme_exif.setChecked(th.show_exif)
         self._chk_theme_sig.setChecked(th.show_signature)
         self._chk_theme_quartz_in.setChecked(th.quartz_on_photo)
+        self._refresh_theme_pill_label()
         self._refresh_theme_field_labels(th.style or "none")
         self._update_order_visibility()
 
@@ -1382,8 +1438,8 @@ class WatermarkPanel(QWidget):
         b.scale_pct = self._sl_brand_scale.value()
         b.color = self._col_brand.color()
         b.opacity = self._sl_brand_op.value() / 100.0
-        b.offset_x_pct = self._sl_brand_ox.value()
-        b.offset_y_pct = self._sl_brand_oy.value()
+        b.offset_x_pct = self._sp_brand_ox.value()
+        b.offset_y_pct = self._sp_brand_oy.value()
         b.font_family = self._cb_brand_font.currentData() or ""
         b.manual_brand = self._ed_brand_manual.text()
         self.config_changed.emit()
@@ -1406,8 +1462,8 @@ class WatermarkPanel(QWidget):
         e.letter_spacing_pct = self._sl_exif_ls.value()
         e.color = self._col_exif.color()
         e.opacity = self._sl_exif_op.value() / 100.0
-        e.offset_x_pct = self._sl_exif_ox.value()
-        e.offset_y_pct = self._sl_exif_oy.value()
+        e.offset_x_pct = self._sp_exif_ox.value()
+        e.offset_y_pct = self._sp_exif_oy.value()
         e.manual_fallback_text = self._ed_exif_fallback.text()
         self.config_changed.emit()
 
@@ -1432,8 +1488,8 @@ class WatermarkPanel(QWidget):
         s.scale_pct = self._sl_sig_scale.value()
         s.color = self._col_sig.color()
         s.opacity = self._sl_sig_op.value() / 100.0
-        s.offset_x_pct = self._sl_sig_ox.value()
-        s.offset_y_pct = self._sl_sig_oy.value()
+        s.offset_x_pct = self._sp_sig_ox.value()
+        s.offset_y_pct = self._sp_sig_oy.value()
         self.config_changed.emit()
 
     def _import_logo(self) -> None:

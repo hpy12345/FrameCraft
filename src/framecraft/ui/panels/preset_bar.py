@@ -1,4 +1,4 @@
-"""Compact style preset bar allowing 1-click saving of built-in and custom presets."""
+"""Compact style preset bar: wide selector + Save + clean '⋯' overflow menu."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from framecraft.models.presets import PresetManager, StylePreset
 class StylePresetBar(QFrame):
     preset_applied = Signal(object)  # Emits StylePreset
     status_message = Signal(str)
+    reset_defaults_requested = Signal()
 
     def __init__(self, preset_manager: PresetManager, config: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -38,7 +39,7 @@ class StylePresetBar(QFrame):
         )
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 7, 10, 7)
+        lay.setContentsMargins(10, 6, 10, 6)
         lay.setSpacing(6)
 
         lbl = QLabel("预设")
@@ -47,7 +48,7 @@ class StylePresetBar(QFrame):
 
         self._combo = QComboBox()
         self._combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self._combo.setMinimumContentsLength(8)
+        self._combo.setMinimumContentsLength(12)
         self._combo.currentIndexChanged.connect(self._on_selected)
 
         self._btn_save = QPushButton("保存")
@@ -55,30 +56,33 @@ class StylePresetBar(QFrame):
         self._btn_save.setToolTip("将当前参数直接保存到所选样式（内置与自定义样式均支持修改保存）")
         self._btn_save.clicked.connect(self._on_save_current)
 
-        self._btn_save_as = QPushButton("另存")
-        self._btn_save_as.setObjectName("compactButton")
-        self._btn_save_as.setToolTip("另存为一个新的自定义样式")
-        self._btn_save_as.clicked.connect(self._on_save_as)
+        self._btn_more = QPushButton("⋯")
+        self._btn_more.setObjectName("compactButton")
+        self._btn_more.setFixedWidth(30)
+        self._btn_more.setStyleSheet(
+            "QPushButton { padding: 3px 0px; font-size: 14px; font-weight: 600; }"
+            "QPushButton::menu-indicator { image: none; width: 0px; }"
+        )
+        self._btn_more.setToolTip("更多预设操作：另存、还原/删除、导入/导出分享、恢复出厂默认")
 
-        self._btn_remove = QPushButton("删除")
-        self._btn_remove.setObjectName("compactButton")
-        self._btn_remove.clicked.connect(self._on_delete_or_reset)
-
-        self._btn_share = QPushButton("分享")
-        self._btn_share.setObjectName("compactButton")
-        self._btn_share.setToolTip("导出单个预设 JSON 分享给他人，或导入他人分享的预设")
-        share_menu = QMenu(self)
-        act_exp = share_menu.addAction("导出当前预设 (.json)…")
-        act_imp = share_menu.addAction("导入预设 (.json)…")
+        more_menu = QMenu(self)
+        act_save_as = more_menu.addAction("另存为新样式…")
+        act_save_as.triggered.connect(self._on_save_as)
+        self._act_delete_or_reset = more_menu.addAction("还原出厂样式")
+        self._act_delete_or_reset.triggered.connect(self._on_delete_or_reset)
+        more_menu.addSeparator()
+        act_exp = more_menu.addAction("导出当前预设 (.json)…")
+        act_imp = more_menu.addAction("导入预设 (.json)…")
         act_exp.triggered.connect(self._on_export_preset)
         act_imp.triggered.connect(self._on_import_preset)
-        self._btn_share.setMenu(share_menu)
+        more_menu.addSeparator()
+        act_reset_all = more_menu.addAction("恢复全部出厂默认…")
+        act_reset_all.triggered.connect(self.reset_defaults_requested.emit)
+        self._btn_more.setMenu(more_menu)
 
         lay.addWidget(self._combo, 1)
         lay.addWidget(self._btn_save)
-        lay.addWidget(self._btn_save_as)
-        lay.addWidget(self._btn_remove)
-        lay.addWidget(self._btn_share)
+        lay.addWidget(self._btn_more)
 
         self.refresh()
 
@@ -108,17 +112,15 @@ class StylePresetBar(QFrame):
         name = self._combo.currentData()
         preset = self._pm.get_by_name(name) if name else None
         if preset is None:
-            self._btn_remove.setText("删除")
-            self._btn_remove.setEnabled(False)
+            self._act_delete_or_reset.setText("删除当前样式")
+            self._act_delete_or_reset.setEnabled(False)
             return
         if preset.is_builtin:
-            self._btn_remove.setText("还原")
-            self._btn_remove.setToolTip("将已修改的内置样式还原为出厂设置")
-            self._btn_remove.setEnabled(preset.is_modified)
+            self._act_delete_or_reset.setText("还原内置样式为出厂设置")
+            self._act_delete_or_reset.setEnabled(preset.is_modified)
         else:
-            self._btn_remove.setText("删除")
-            self._btn_remove.setToolTip("删除当前自定义样式")
-            self._btn_remove.setEnabled(True)
+            self._act_delete_or_reset.setText("删除当前自定义样式…")
+            self._act_delete_or_reset.setEnabled(True)
 
     def _on_selected(self) -> None:
         if self._syncing:

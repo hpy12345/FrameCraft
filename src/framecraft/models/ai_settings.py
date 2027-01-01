@@ -27,7 +27,7 @@ AI_PROVIDER_PRESETS: list[tuple[str, str, str, str, str]] = [
         "deepseek",
         "https://api.deepseek.com",
         "deepseek-flash",
-        "DeepSeek 官方多模态视觉接口（支持参考图复刻）",
+        "已专项优化：自动视觉预分析 + 2×标尺放大图 + 排版自检精修（支持 deepseek-flash 等视觉模型）",
     ),
     (
         "OpenAI (GPT-4o / GPT-4.1)",

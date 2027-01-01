@@ -1,4 +1,4 @@
-"""Frame settings panel (v2.0): solid/frosted-blur styles, inner hairline/shadow, adaptive/polaroid/custom modes."""
+"""Streamlined flat Frame settings panel (no redundant outer QGroupBox inside the Frame tab)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -39,14 +38,12 @@ def _color_dot_icon(hex_color: str) -> QIcon:
     return QIcon(pm)
 
 
-class FramePanel(QGroupBox):
+class FramePanel(QWidget):
     config_changed = Signal()
     auto_color_requested = Signal()
 
     def __init__(self, cfg: FrameConfig, parent: QWidget | None = None) -> None:
-        super().__init__("画框设置", parent)
-        self.setCheckable(True)
-        self.setChecked(cfg.enabled)
+        super().__init__(parent)
         self._cfg = cfg
         self._current_photo: PhotoItem | None = None
         self._theme_style: str = "none"
@@ -54,12 +51,23 @@ class FramePanel(QGroupBox):
         self._preset_buttons: list[tuple[str, QPushButton]] = []
 
         root = QVBoxLayout(self)
-        root.setSpacing(13)
-        root.setContentsMargins(14, 16, 14, 14)
+        root.setSpacing(10)
+        root.setContentsMargins(6, 4, 6, 8)
+
+        # Clean top enable toggle (replaces double-bordered QGroupBox header)
+        self._chk_enabled = QCheckBox("启用外扩画框")
+        self._chk_enabled.setStyleSheet("font-weight:600; color:#E2C088;")
+        self._chk_enabled.toggled.connect(self._on_enabled_toggled)
+        root.addWidget(self._chk_enabled)
+
+        self._body = QWidget()
+        body_lay = QVBoxLayout(self._body)
+        body_lay.setContentsMargins(0, 2, 0, 0)
+        body_lay.setSpacing(11)
 
         # Frame background style: Solid color vs Frosted-glass ambient blur
         style_row = QHBoxLayout()
-        lbl_style = QLabel("画框背景")
+        lbl_style = QLabel("背景")
         lbl_style.setObjectName("mutedLabel")
         self._rb_style_solid = QRadioButton("纯色画框")
         self._rb_style_blur = QRadioButton("毛玻璃模糊")
@@ -71,13 +79,13 @@ class FramePanel(QGroupBox):
         style_row.addWidget(self._rb_style_solid)
         style_row.addWidget(self._rb_style_blur)
         style_row.addStretch(1)
-        root.addLayout(style_row)
+        body_lay.addLayout(style_row)
 
-        # Solid color box (presets + custom picker)
+        # Solid color box (presets + custom picker + auto-palette)
         self._solid_box = QWidget()
         solid_lay = QVBoxLayout(self._solid_box)
-        solid_lay.setContentsMargins(0, 2, 0, 2)
-        solid_lay.setSpacing(11)
+        solid_lay.setContentsMargins(0, 0, 0, 0)
+        solid_lay.setSpacing(9)
 
         preset_row = QHBoxLayout()
         preset_row.setSpacing(6)
@@ -93,7 +101,7 @@ class FramePanel(QGroupBox):
 
         color_row = QHBoxLayout()
         color_row.setSpacing(6)
-        lbl_col = QLabel("画框颜色")
+        lbl_col = QLabel("颜色")
         lbl_col.setObjectName("mutedLabel")
         self._color_btn = ColorButton(cfg.color)
         self._color_btn.color_changed.connect(self._on_color_changed)
@@ -105,20 +113,20 @@ class FramePanel(QGroupBox):
         color_row.addWidget(self._color_btn, 1)
         color_row.addWidget(self._btn_auto_color)
         solid_lay.addLayout(color_row)
-        root.addWidget(self._solid_box)
+        body_lay.addWidget(self._solid_box)
 
         # Frosted-glass blur controls box
         self._blur_box = QWidget()
         blur_form = QFormLayout(self._blur_box)
-        blur_form.setContentsMargins(0, 4, 0, 4)
-        blur_form.setSpacing(11)
+        blur_form.setContentsMargins(0, 2, 0, 2)
+        blur_form.setSpacing(9)
         self._sl_blur_radius = AcrSlider(8.0, 80.0, 32.0, decimals=0, step=1.0, suffix=" px")
         self._sl_blur_radius.value_changed.connect(self._on_blur_params_changed)
         self._sl_blur_dim = AcrSlider(-60.0, 40.0, -18.0, decimals=0, step=1.0, suffix="%")
         self._sl_blur_dim.value_changed.connect(self._on_blur_params_changed)
         blur_form.addRow("模糊半径", self._sl_blur_radius)
         blur_form.addRow("背景明暗", self._sl_blur_dim)
-        root.addWidget(self._blur_box)
+        body_lay.addWidget(self._blur_box)
 
         # Inner photo edge finish (none / hairline / gallery shadow)
         inner_row = QHBoxLayout()
@@ -131,7 +139,7 @@ class FramePanel(QGroupBox):
         self._cb_inner_style.currentIndexChanged.connect(self._on_inner_style_changed)
         inner_row.addWidget(lbl_inner)
         inner_row.addWidget(self._cb_inner_style, 1)
-        root.addLayout(inner_row)
+        body_lay.addLayout(inner_row)
 
         # Proportion mode: Adaptive / Polaroid wide-chin / Custom
         mode_row = QHBoxLayout()
@@ -149,27 +157,7 @@ class FramePanel(QGroupBox):
         mode_row.addWidget(self._rb_polaroid)
         mode_row.addWidget(self._rb_custom)
         mode_row.addStretch(1)
-        root.addLayout(mode_row)
-
-        # Concise adaptive / polaroid readout pill
-        self._adaptive_box = QWidget()
-        ab_lay = QVBoxLayout(self._adaptive_box)
-        ab_lay.setContentsMargins(0, 2, 0, 0)
-        ab_lay.setSpacing(4)
-        self._ratio_pill = QLabel("当前匹配：导入照片后自动识别")
-        self._ratio_pill.setObjectName("infoPill")
-        self._ratio_pill.setWordWrap(True)
-        self._ratio_pill.setToolTip(
-            "自适应外扩总增量（左右/上下平分）：\n"
-            "3:2 → 宽 +10% / 高 +15%\n"
-            "2:3 → 宽 +12% / 高 +8%\n"
-            "16:9 → 宽 +9% / 高 +16%\n"
-            "1:1 → 宽 +8% / 高 +8%\n"
-            "21:9 → 宽 +6% / 高 +14%\n"
-            "拍立得宽底：上/左/右 5.5% 短边，底部加厚 18.5% 短边。"
-        )
-        ab_lay.addWidget(self._ratio_pill)
-        root.addWidget(self._adaptive_box)
+        body_lay.addLayout(mode_row)
 
         # Custom margins box
         self._custom_box = QWidget()
@@ -220,16 +208,32 @@ class FramePanel(QGroupBox):
         lock_row.addWidget(self._chk_lock_v)
         lock_row.addStretch(1)
         cb_lay.addLayout(lock_row)
-        root.addWidget(self._custom_box)
+        body_lay.addWidget(self._custom_box)
 
-        # Concise output dimension readout
-        self._dim_label = QLabel("输出尺寸：—")
-        self._dim_label.setObjectName("mutedLabel")
-        self._dim_label.setWordWrap(True)
-        root.addWidget(self._dim_label)
+        root.addWidget(self._body)
 
-        self.toggled.connect(self._on_enabled_toggled)
+        # Single unified dimension & aspect readout pill (replaces 2 separate stacked readouts)
+        self._info_pill = QLabel("导入照片后自动识别画幅与输出尺寸")
+        self._info_pill.setObjectName("infoPill")
+        self._info_pill.setWordWrap(True)
+        self._info_pill.setToolTip(
+            "自适应外扩总增量（左右/上下平分）：\n"
+            "3:2 → 宽 +10% / 高 +15%\n"
+            "2:3 → 宽 +12% / 高 +8%\n"
+            "16:9 → 宽 +9% / 高 +16%\n"
+            "1:1 → 宽 +8% / 高 +8%\n"
+            "21:9 → 宽 +6% / 高 +14%\n"
+            "拍立得宽底：上/左/右 5.5% 短边，底部加厚 18.5% 短边。"
+        )
+        root.addWidget(self._info_pill)
+
         self.sync_from_config(cfg)
+
+    def isChecked(self) -> bool:
+        return self._chk_enabled.isChecked()
+
+    def setChecked(self, checked: bool) -> None:
+        self._chk_enabled.setChecked(checked)
 
     def _make_margin_spin(self) -> QDoubleSpinBox:
         sp = QDoubleSpinBox()
@@ -242,7 +246,8 @@ class FramePanel(QGroupBox):
     def sync_from_config(self, cfg: FrameConfig) -> None:
         self._cfg = cfg
         self._syncing = True
-        self.setChecked(cfg.enabled)
+        self._chk_enabled.setChecked(cfg.enabled)
+        self._body.setEnabled(cfg.enabled)
 
         is_blur = cfg.style == "blur"
         self._rb_style_solid.setChecked(not is_blur)
@@ -261,7 +266,6 @@ class FramePanel(QGroupBox):
         self._rb_adaptive.setChecked(cfg.mode == "adaptive")
         self._rb_polaroid.setChecked(cfg.mode == "polaroid")
         self._rb_custom.setChecked(cfg.mode == "custom")
-        self._adaptive_box.setVisible(cfg.mode in ("adaptive", "polaroid"))
         self._custom_box.setVisible(cfg.mode == "custom")
 
         idx = self._unit_combo.findData(cfg.custom_unit)
@@ -297,18 +301,22 @@ class FramePanel(QGroupBox):
         if theme_style is not None:
             self._theme_style = theme_style
         if photo is None:
-            self._ratio_pill.setText("当前匹配：导入照片后自动识别")
-            self._dim_label.setText("输出尺寸：—")
+            self._info_pill.setText("导入照片后自动识别画幅与输出尺寸")
+            return
+        if not self._cfg.enabled:
+            self._info_pill.setText(f"画框已关闭 · 原图输出 {photo.width}×{photo.height} px")
             return
         layout = compute_frame_margins(photo.width, photo.height, self._cfg, theme_style=self._theme_style)
-        self._ratio_pill.setText(
-            f"当前匹配：{layout.matched_ratio_name}（宽 +{layout.total_w_pct:.1f}% / 高 +{layout.total_h_pct:.1f}%）"
-        )
-        self._dim_label.setText(
-            f"输出尺寸：{photo.width}×{photo.height} → {layout.canvas_w}×{layout.canvas_h} px"
-        )
+        if self._cfg.mode in ("adaptive", "polaroid"):
+            self._info_pill.setText(
+                f"{layout.matched_ratio_name}（+{layout.total_w_pct:.1f}% / +{layout.total_h_pct:.1f}%）"
+                f" · 输出 {layout.canvas_w}×{layout.canvas_h} px"
+            )
+        else:
+            self._info_pill.setText(f"输出尺寸：{photo.width}×{photo.height} → {layout.canvas_w}×{layout.canvas_h} px")
 
     def _on_enabled_toggled(self, checked: bool) -> None:
+        self._body.setEnabled(checked)
         if self._syncing:
             return
         self._cfg.enabled = checked
@@ -360,7 +368,6 @@ class FramePanel(QGroupBox):
         else:
             mode = "custom"
         self._cfg.mode = mode
-        self._adaptive_box.setVisible(mode in ("adaptive", "polaroid"))
         self._custom_box.setVisible(mode == "custom")
         self.update_photo_readout(self._current_photo)
         self.config_changed.emit()
